@@ -13,3 +13,18 @@ SIGN_IDENTITY='替换为自己的证书指纹' DMG=1 ./build.zsh
 ```
 
 DMG=1 会额外生成并校验磁盘映像，已有同名文件时不会覆盖。构建不会自动安装、启动后台服务或提交公证。自行签名与发布版签名不同，不能保证沿用发布版的钥匙串授权。请勿将证书私钥、登录资料或构建缓存提交到仓库。
+
+## 发布更新
+
+0.29.1 的 CFBundleVersion 为 161。每次发布递增构建号，同步 Info.plist、构建脚本和 ReleaseNotes.json 首条记录，时间用北京时间。
+
+独立发行前，替换 AppUpdater.swift 中的仓库地址和公钥。将 KEY 指向仓库外的私钥文件。首次用 `umask 077` 后执行 `swift Sign.swift "$KEY"` 生成密钥，离线备份并沿用。更新签名使用 CryptoKit Ed25519，与应用自签名及 Apple 公证分开。
+
+```sh
+swift Sign.swift "$KEY" 0.29.1 161 Codex-Island-0.29.1-arm64.dmg > update.txt
+swift Sign.swift "$KEY" --notes ReleaseNotes.json 161 > notes.txt
+```
+
+两条命令均输出 `Base64(正文).Base64(签名)`。保留 update.txt 的五字段正文（文件名、版本、构建号、字节数、SHA-256 的 Base64 值，按换行分隔），供 0.29.0 校验。第二条取日志首条生成 UTF-8 JSON，包含 version、整数 build、title 和字符串数组 changes。将其输出单独保存为 notes.txt。
+
+将 DMG、update.txt 和签名说明上传至 GitHub Release 草稿 v0.29.1，核对附件和摘要后设为最新正式版。仅推送源码不会触发更新。

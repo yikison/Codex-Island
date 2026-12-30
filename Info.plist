@@ -9,9 +9,9 @@
 	<key>CFBundleName</key>
 	<string>Codex 灵动岛</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.29.0</string>
+	<string>0.29.1</string>
 	<key>CFBundleVersion</key>
-	<string>153</string>
+	<string>161</string>
 	<key>CodexIslandChecks</key>
 	<false/>
 	<key>LSMinimumSystemVersion</key>

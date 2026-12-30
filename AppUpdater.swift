@@ -1,5 +1,7 @@
 import AppKit
 import CryptoKit
+import Combine
+import Network
 
 struct SignedRelease {
     static let repo = "Codex-Island"
@@ -10,12 +12,40 @@ struct SignedRelease {
     let size: Int
     let hash: String
 
-    init(_ data: Data) throws {
+    var page: URL { URL(string: Self.base + "tag/v" + version)! }
+    func downloadURL(_ name: String) -> URL {
+        URL(string: Self.base + "download/v" + version + "/" + name)!
+    }
+
+    private static func verifiedBody(_ data: Data) throws -> Data {
         let error = URLError(.cannotDecodeContentData)
         let parts = String(decoding:data, as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines).components(separatedBy:".")
         let key = try Curve25519.Signing.PublicKey(rawRepresentation:Data(base64Encoded:"kjD8kfOt1p3FpYAiUnDAddAAcGzmdA6ibPdb9C1rcEk=")!)
         guard parts.count == 2, let body = Data(base64Encoded:parts[0]),
               let sig = Data(base64Encoded:parts[1]), key.isValidSignature(sig, for:body) else { throw error }
+        return body
+    }
+
+    struct Notes: Decodable {
+        let version: String
+        let build: Int
+        let title: String
+        let changes: [String]
+    }
+
+    func notes(_ data: Data) throws -> Notes {
+        let body = try Self.verifiedBody(data)
+        guard String(data: body, encoding: .utf8) != nil,
+              let value = try? JSONDecoder().decode(Notes.self, from: body),
+              value.version == version, value.build == build, !value.changes.isEmpty,
+              ([value.title] + value.changes).allSatisfy({ !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty })
+        else { throw URLError(.cannotDecodeContentData) }
+        return value
+    }
+
+    init(_ data: Data) throws {
+        let error = URLError(.cannotDecodeContentData)
+        let body = try Self.verifiedBody(data)
         let f = String(decoding:body,as:UTF8.self).components(separatedBy:"\n")
         guard f.count == 5, let number = Int(f[2]), let length = Int(f[3]), length > 0,
               f[1].range(of:#"^[0-9]+\.[0-9]+\.[0-9]+$"#,options:.regularExpression) != nil,
@@ -33,77 +63,158 @@ struct SignedRelease {
     }
 }
 
-@MainActor final class AppUpdater {
+@MainActor final class AppUpdater: NSObject, ObservableObject {
     static let shared = AppUpdater()
     private let defaults = UserDefaults.standard
-    private var job: Task<Void,Never>?
+    private let session = URLSession(configuration: .ephemeral)
+    private let monitor = NWPathMonitor()
+    private var online: Bool?
+    private var timer: Timer?
+    private var recovery: Task<Void, Never>?
+    private var job: Task<Void, Never>?
     private var manual = false
-    private let session = URLSession(configuration:.ephemeral)
+    private var lastAttempt = Date.distantPast
+    private let installed = (Bundle.main.infoDictionary?["CFBundleVersion"] as? String).flatMap { Int($0) }
+
+    @Published private(set) var release: SignedRelease?
+    @Published private(set) var notes: SignedRelease.Notes?
+    @Published private(set) var checking = false
+    @Published private(set) var transfer: URLSessionDownloadTask?
+    @Published private(set) var status = ""
+    @Published var automatic = !UserDefaults.standard.bool(forKey: "disableUpdateCheck") {
+        didSet {
+            defaults.set(!automatic, forKey: "disableUpdateCheck")
+            recovery?.cancel()
+            if automatic { lastAttempt = .distantPast; run() }
+            else if !manual { job?.cancel() }
+        }
+    }
 
     func start() {
-        guard !defaults.bool(forKey:"disableUpdateCheck"), Date().timeIntervalSince1970 - defaults.double(forKey:"lastUpdateCheck") > 86400 else { return }
+        guard timer == nil else { return }
+        if let installed, let data = defaults.data(forKey: "pendingUpdate"),
+           let cached = try? SignedRelease(data), cached.build > installed {
+            release = cached
+            if let raw = defaults.data(forKey: "pendingNotes") { notes = try? cached.notes(raw) }
+        } else { clearUpdate() }
+
+        timer = Timer.scheduledTimer(withTimeInterval: 6 * 3600, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.run() }
+        }
+        NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(woke(_:)),
+            name: NSWorkspace.didWakeNotification, object: nil)
+        monitor.pathUpdateHandler = { [weak self] path in
+            let connected = path.status == .satisfied
+            DispatchQueue.main.async {
+                if self?.online == false && connected { self?.scheduleRecovery() }
+                self?.online = connected
+            }
+        }
+        monitor.start(queue: DispatchQueue(label: "island.updates"))
         run()
     }
 
-    func check() {
-        manual = true
-        if job == nil { run() }
+    @objc private func woke(_ notification: Notification) { scheduleRecovery() }
+
+    private func scheduleRecovery() {
+        guard automatic else { return }
+        recovery?.cancel()
+        let delay = max(5, min(900, 900 + lastAttempt.timeIntervalSinceNow))
+        recovery = Task {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1e9))
+            guard !Task.isCancelled, online != false else { return }
+            run()
+        }
     }
 
-    private func run() {
+    func check() { run(manually: true) }
+
+    private func fetch(_ url: URL) async throws -> Data {
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return data
+    }
+
+    private func clearUpdate() {
+        release = nil
+        notes = nil
+        defaults.removeObject(forKey: "pendingUpdate")
+        defaults.removeObject(forKey: "pendingNotes")
+    }
+
+    private func run(manually: Bool = false) {
+        guard manually || (automatic && online != false && Date().timeIntervalSince(lastAttempt) >= 60) else { return }
+        if let job {
+            if job.isCancelled {
+                Task { await job.value; run(manually: manually) }
+            } else if manually { manual = true }
+            return
+        }
+        recovery?.cancel()
+        lastAttempt = Date()
+        manual = manually
+        checking = true
+        status = ""
         job = Task {
-            defer { job = nil; manual = false }
+            defer { job = nil; checking = false; manual = false }
             do {
-                let url = URL(string:SignedRelease.base+"latest/download/update.txt")!
-                let (bytes,response) = try await session.data(for:URLRequest(url:url,cachePolicy:.reloadIgnoringLocalCacheData,timeoutInterval:20))
-                guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                let release = try SignedRelease(bytes)
-                defaults.set(Date().timeIntervalSince1970,forKey:"lastUpdateCheck")
-                guard let current = Bundle.main.infoDictionary?["CFBundleVersion"] as? String, let number = Int(current) else { throw URLError(.badURL) }
-                guard release.build > number else {
-                    if manual { _ = ask("已是最新版本","当前构建 " + current) }
+                let data = try await fetch(URL(string: SignedRelease.base + "latest/download/update.txt")!)
+                let latest = try SignedRelease(data)
+                try Task.checkCancellation()
+                guard let installed else { throw URLError(.badServerResponse) }
+                guard latest.build > installed else {
+                    clearUpdate()
+                    if manual { status = "已是最新版本" }
                     return
                 }
-                guard ask("发现新版本 " + release.version,"下载并验证后打开磁盘映像，请将应用拖入 Applications。",download:true) else { return }
-                manual = true
-                let remote = URL(string:SignedRelease.base+"download/v"+release.version+"/"+release.asset)!
-                let transfer = Task { try await session.download(from:remote) }
-                let panel = NSAlert()
-                panel.messageText = "正在下载并验证 " + release.version
-                panel.addButton(withTitle:"取消")
-                panel.buttons[0].target = self
-                panel.buttons[0].action = #selector(cancel)
-                panel.window.center()
-                panel.window.makeKeyAndOrderFront(nil)
-                defer { panel.window.orderOut(nil) }
-                let (temp,result) = try await withTaskCancellationHandler(operation:{ try await transfer.value },onCancel:{ transfer.cancel() })
-                guard (result as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
-                try await Task.detached { try release.verify(temp) }.value
-                try Task.checkCancellation()
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-                try FileManager.default.createDirectory(at:dir,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
-                let file = dir.appendingPathComponent(release.asset)
-                try FileManager.default.moveItem(at:temp,to:file)
-                guard NSWorkspace.shared.open(file) else { throw URLError(.cannotOpenFile) }
+                if defaults.data(forKey: "pendingUpdate") != data { clearUpdate() }
+                defaults.set(data, forKey: "pendingUpdate")
+                release = latest
+                if let raw = try? await fetch(latest.downloadURL("notes.txt")),
+                   !Task.isCancelled, let verified = try? latest.notes(raw) {
+                    defaults.set(raw, forKey: "pendingNotes")
+                    notes = verified
+                }
             } catch {
-                if manual && !Task.isCancelled { _ = ask("更新未完成","请检查网络后重试。无法通过验证的安装包不会打开。") }
+                if !Task.isCancelled { status = "检查失败，请检查网络后重试" }
             }
         }
     }
 
-    @objc private func cancel() { job?.cancel() }
+    func download() {
+        guard let release, transfer == nil else { return }
+        status = ""
+        let manager = FileManager.default
+        let dir = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let file = dir.appendingPathComponent(release.asset)
+        transfer = session.downloadTask(with: release.downloadURL(release.asset)) { temp, response, error in
+            // URLSession owns temp only until this callback returns.
+            let result = Result<Void, Error> {
+                guard error == nil, let temp, (response as? HTTPURLResponse)?.statusCode == 200
+                else { throw URLError(.badServerResponse) }
+                try manager.createDirectory(at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                try manager.moveItem(at: temp, to: file)
+                try release.verify(file)
+            }
+            Task { @MainActor in
+                defer { self.transfer = nil }
+                if self.cancelled { self.status = "已取消下载" }
+                else if case .failure = result { self.status = "下载或验证失败，未打开安装包" }
+                else if NSWorkspace.shared.open(file) {
+                    self.status = "已验证，请将应用拖入 Applications"
+                    return // The disk image service still needs the file.
+                } else { self.status = "无法打开磁盘映像" }
+                try? manager.removeItem(at: dir)
+            }
+        }
+        cancelled = false
+        transfer?.resume()
+    }
 
-    private func ask(_ title:String,_ detail:String,download:Bool = false) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = title
-        alert.informativeText = detail
-        alert.addButton(withTitle:download ? "下载更新" : "好")
-        if download { alert.addButton(withTitle:"稍后") }
-        alert.showsSuppressionButton = true
-        alert.suppressionButton?.title = "关闭启动时自动检查"
-        alert.suppressionButton?.state = defaults.bool(forKey:"disableUpdateCheck") ? .on : .off
-        let result = alert.runModal()
-        defaults.set(alert.suppressionButton?.state == .on,forKey:"disableUpdateCheck")
-        return result == .alertFirstButtonReturn
+    private var cancelled = false
+    func cancel() {
+        cancelled = true
+        transfer?.cancel()
     }
 }
