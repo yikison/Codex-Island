@@ -83,8 +83,14 @@ def widget_event(message, activity_thread=None):
         if method in {'item/started','item/completed'}:
             item=params.get('item',{})
             kind=item.get('type')
+            # Project only the lifecycle marker. Never forward reasoning items.
+            if kind=='reasoning':
+                key=item.get('id')
+                if isinstance(key,str) and key and all(isinstance(v,str) and v for v in scope.values()):
+                    return {'method':'island/thinking','params':dict(scope,itemId=key,active=method=='item/started')}
+                return None
             if kind in {'agentMessage','commandExecution','fileChange','mcpToolCall','dynamicToolCall',
-                        'webSearch','collabToolCall','imageView'}:
+                        'webSearch','collabToolCall','collabAgentToolCall','imageView'}:
                 public={'id':item.get('id'),'type':kind}
                 if kind=='agentMessage' and isinstance(item.get('text'),str):
                     public['text']=item['text'][:640]
