@@ -32,6 +32,30 @@ struct IslandFocus {
         let storeAssertionRecords:[Record]
         let storeInvalidationRequestRecords:[Request]?
         let storeInvalidationRecords:[Ended]?
+
+        private enum CodingKeys:String,CodingKey {
+            case storeAssertionRecords,storeInvalidationRequestRecords,storeInvalidationRecords
+        }
+
+        init(from decoder:Decoder)throws {
+            let fields=try decoder.container(keyedBy:CodingKeys.self)
+            storeInvalidationRequestRecords=fields.contains(.storeInvalidationRequestRecords)
+                ? try fields.decode([Request].self,forKey:.storeInvalidationRequestRecords) : nil
+            storeInvalidationRecords=fields.contains(.storeInvalidationRecords)
+                ? try fields.decode([Ended].self,forKey:.storeInvalidationRecords) : nil
+            if fields.contains(.storeAssertionRecords) {
+                storeAssertionRecords=try fields.decode([Record].self,forKey:.storeAssertionRecords)
+                return
+            }
+            // macOS can omit the active array after ending Focus. Require a
+            // recognizable invalidation before treating that omission as empty.
+            guard storeInvalidationRequestRecords?.contains(where:{$0.invalidationRequestPredicate.invalidationPredicateType=="any"}) == true
+                || storeInvalidationRecords?.contains(where:{$0.invalidationAssertion?.assertionUUID?.isEmpty == false}) == true else {
+                throw DecodingError.keyNotFound(CodingKeys.storeAssertionRecords,
+                    .init(codingPath:decoder.codingPath,debugDescription:"Missing active assertions without a recognized invalidation"))
+            }
+            storeAssertionRecords=[]
+        }
     }
     private struct Config:Decodable {
         struct Item:Decodable {
@@ -49,8 +73,10 @@ struct IslandFocus {
     }
     static func resolve(_ assertions:Data,_ configurations:Data,now:Date=Date(),calendar:Calendar = .current)->IslandFocus? {
         let decoder=JSONDecoder()
-        guard let store=try? decoder.decode(File<Assertions>.self,from:assertions).data.first,
-              let config=try? decoder.decode(File<Config>.self,from:configurations).data.first else{return nil}
+        guard let stores=try? decoder.decode(File<Assertions>.self,from:assertions).data,
+              stores.count==1,let store=stores.first,
+              let configs=try? decoder.decode(File<Config>.self,from:configurations).data,
+              configs.count==1,let config=configs.first else{return nil}
         let off=store.storeInvalidationRequestRecords?.filter{$0.invalidationRequestPredicate.invalidationPredicateType=="any"}
             .map(\.invalidationRequestDateTimestamp).max() ?? -.infinity
         let ended=Set(store.storeInvalidationRecords?.compactMap{$0.invalidationAssertion?.assertionUUID} ?? [])
@@ -70,6 +96,7 @@ struct IslandFocus {
             guard !details.assertionDetailsModeIdentifier.isEmpty else{return nil}
             let end=details.assertionDetailsLifetime?.assertionDetailsDateLifetimeEndDateTimestamp
                 ?? details.assertionDetailsUserVisibleEndDate ?? .infinity
+            guard end>record.assertionStartDateTimestamp else{return nil}
             consider(details.assertionDetailsModeIdentifier,record.assertionStartDateTimestamp,end)
         }
         // Scheduled modes need not have an assertion. Cross-midnight windows
@@ -79,7 +106,7 @@ struct IslandFocus {
                 let startH=rule.timePeriodStartTimeHour ?? 0,startM=rule.timePeriodStartTimeMinute ?? 0
                 let endH=rule.timePeriodEndTimeHour ?? 0,endM=rule.timePeriodEndTimeMinute ?? 0
                 guard let days=rule.timePeriodWeekdays,(1...127).contains(days),
-                      (0...23).contains(startH),(0...23).contains(endH),(0...59).contains(startM),(0...59).contains(endM) else{continue}
+                      (0...23).contains(startH),(0...23).contains(endH),(0...59).contains(startM),(0...59).contains(endM) else{return nil}
                 let crosses=startH*60+startM>=endH*60+endM
                 for offset in -1...7 {
                     guard let day=calendar.date(byAdding:.day,value:offset,to:now),
@@ -97,14 +124,14 @@ struct IslandFocus {
 }
 
 // Main queue, like LocalFileMonitor. Re-read on file replacement, wake, clock
-// changes and the next scheduled boundary, not on each store refresh.
+// changes and scheduled boundaries. A bounded fallback covers lost vnode events.
 final class IslandFocusMonitor {
     private let folder:URL
     private let watch=LocalFileMonitor()
     private var timer:Timer?
     private var retry=false
     var readabilityChanged:((Bool)->Void)?
-    private var coalesced=false
+    private var delivered=false
     private(set) var muted=true
     private let changed:(Bool)->Void
     init(folder:URL=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/DoNotDisturb/DB"),
@@ -113,11 +140,9 @@ final class IslandFocusMonitor {
     }
     deinit {timer?.invalidate()}
     func start(){
-        watch.onChange={ [weak self] _ in
-            guard let self,!self.coalesced else{return}
-            self.coalesced=true
-            DispatchQueue.main.async { [weak self] in self?.coalesced=false;self?.refresh() }
-        }
+        // LocalFileMonitor already delivers on main. Withdraw visible panels
+        // in this callback, before another queued presentation can run.
+        watch.onChange={ [weak self] _ in self?.refresh() }
         refresh()
     }
     private func read(_ path:String)->Data? {
@@ -128,25 +153,39 @@ final class IslandFocusMonitor {
         guard fstat(fd,&info)==0,info.st_mode & S_IFMT == S_IFREG,
               info.st_size>0,info.st_size<=524288,
               let data=try? handle.read(upToCount:Int(info.st_size)+1),data.count==info.st_size else{return nil}
+        // Reject a same-size rewrite or atomic replacement during the read.
+        var current=stat()
+        guard lstat(path,&current)==0,current.st_dev==info.st_dev,current.st_ino==info.st_ino,
+              current.st_size==info.st_size,current.st_mtimespec.tv_sec==info.st_mtimespec.tv_sec,
+              current.st_mtimespec.tv_nsec==info.st_mtimespec.tv_nsec else{return nil}
         return data
     }
     func refresh(){
         let records=folder.appendingPathComponent("Assertions.json").path
         let modes=folder.appendingPathComponent("ModeConfigurations.json").path
         watch.update([folder.path,records,modes])
-        let state=read(records).flatMap{a in read(modes).flatMap{IslandFocus.resolve(a,$0)}}
+        // Read the live assertion last so a manual switch during the larger
+        // configuration read is included in the pre-presentation check.
+        let state=read(modes).flatMap{config in read(records).flatMap{IslandFocus.resolve($0,config)}}
         // A partial write or missing permission is not proof that Focus ended.
-        // Keep automatic windows hidden and retry once promptly, then rarely.
-        timer?.invalidate()
-        var next=state?.nextChange
-        if state==nil {next=Date().addingTimeInterval(retry ? 60:0.5)}
-        if retry != (state==nil) {retry=state==nil;readabilityChanged?(retry)}
-        if let next {
-            let alarm=Timer(fire:next,interval:0,repeats:false){[weak self] _ in self?.refresh()}
+        // Retry promptly on partial writes, then back off. Even an indefinite
+        // mode needs a recovery path if a watched directory was replaced.
+        let fallback=Date().addingTimeInterval(state == nil && !retry ? 0.5 : 5)
+        let next=min(state?.nextChange ?? fallback,fallback)
+        // A presentation check must never postpone the existing fallback.
+        if timer?.isValid != true || next < (timer?.fireDate ?? .distantFuture) {
+            timer?.invalidate()
+            let alarm=Timer(fire:next,interval:0,repeats:false){[weak self] _ in
+                self?.timer=nil
+                self?.refresh()
+            }
             RunLoop.main.add(alarm,forMode:.common)
             timer=alarm
         }
         let value=state?.muted ?? true
-        if value != muted {muted=value;changed(value)}
+        if !delivered || value != muted {
+            delivered=true;muted=value;changed(value)
+        }
+        if retry != (state==nil) {retry=state==nil;readabilityChanged?(retry)}
     }
 }

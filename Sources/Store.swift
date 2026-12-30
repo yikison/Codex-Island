@@ -54,6 +54,11 @@ struct Conversation: Identifiable, Equatable {
     var historyLimit=24
 }
 final class SessionReader {
+    struct IndexReadError:Error {
+        enum Step:String {case open,prepare,step}
+        let step:Step
+        let code:Int32
+    }
     private(set) var desktopSidebar=DesktopSidebar()
     var profile:((String,Double)->Void)?
     var cache: [String: (Date, Conversation)] = [:]
@@ -84,7 +89,11 @@ final class SessionReader {
         let identifiers=retained.sorted()
         let priority=identifiers.isEmpty ? "":("(t.id IN ("+identifiers.map{_ in "?"}.joined(separator:",")+")) DESC,")
         var db: OpaquePointer?
-        guard sqlite3_open_v2(database.path, &db, SQLITE_OPEN_READONLY, nil) == SQLITE_OK else { if let db=db {sqlite3_close(db)};throw NSError(domain:"读取 Codex 数据失败",code:1) }
+        let opened=sqlite3_open_v2(database.path,&db,SQLITE_OPEN_READONLY,nil)
+        guard opened==SQLITE_OK else {
+            if let db {sqlite3_close(db)}
+            throw IndexReadError(step:.open,code:opened)
+        }
         defer { sqlite3_close(db) }; sqlite3_busy_timeout(db, 300)
         var stmt: OpaquePointer?
         if projectSidebar,let sidebar=DesktopSidebar.load(from:db,desktopDirectory:database.deletingLastPathComponent()) {
@@ -96,7 +105,8 @@ final class SessionReader {
         let limit=projectSidebar ? "":" LIMIT \(max(48,identifiers.count+48))"
         let query = "SELECT t.id, COALESCE(NULLIF(t.name,''),t.title),t.rollout_path,t.updated_at,COALESCE(p.name,''),t.cwd,COALESCE(t.model,''),COALESCE(t.reasoning_effort,''),t.recency_at_ms,COALESCE(t.project_id,''),\(pinColumn) FROM threads t LEFT JOIN projects p ON p.id=t.project_id WHERE t.archived=0 AND t.source NOT LIKE '%subagent%' AND (t.title<>'' OR t.name<>'') ORDER BY \(priority) t.recency_at_ms DESC\(limit)"
 
-        guard sqlite3_prepare_v2(db, query, -1, &stmt, nil) == SQLITE_OK else { throw NSError(domain:"会话索引格式不兼容",code:2) }
+        let prepared=sqlite3_prepare_v2(db,query,-1,&stmt,nil)
+        guard prepared==SQLITE_OK else{throw IndexReadError(step:.prepare,code:prepared)}
         defer { sqlite3_finalize(stmt) }
         for (index,id) in identifiers.enumerated() {
             sqlite3_bind_text(stmt,Int32(index+1),id,-1,unsafeBitCast(-1,to:sqlite3_destructor_type.self))
@@ -121,7 +131,7 @@ final class SessionReader {
         while true {
             let step=sqlite3_step(stmt)
             if step != SQLITE_ROW {
-                guard step==SQLITE_DONE else{throw NSError(domain:"会话索引暂时不可读",code:Int(step))}
+                guard step==SQLITE_DONE else{throw IndexReadError(step:.step,code:step)}
                 break
             }
             var c = Conversation(id:str(0),title:str(1),path:str(2),updated:sqlite3_column_double(stmt,3))
@@ -363,6 +373,11 @@ final class IslandStore: ObservableObject {
     @Published var selected=""
     @Published var loadingChats=true
     @Published var chatLoadError=""
+    enum ChatIndexReadState:String {case ready,retrying,failed}
+    @Published private(set) var chatIndexReadState:ChatIndexReadState = .ready
+    private var chatIndexReadError:SessionReader.IndexReadError?
+    var chatReadFailureVisible:Bool {!chatLoadError.isEmpty}
+    var chatIndexReadable:Bool {!loadingChats && chatIndexReadState == .ready && !chatReadFailureVisible}
     @Published var loadingEarlier=Set<String>()
     private var requestedHistoryLimits:[String:Int]=[:]
     private var preferredChatID=""
@@ -477,6 +492,7 @@ final class IslandStore: ObservableObject {
     private var confirmationPaths=Set<String>()
     private var urgentRefreshPending=false
     private var refreshWork:DispatchWorkItem?
+    private var chatIndexRetry:DispatchWorkItem?
     private var refreshDeadline=Date.distantFuture
     private var lastRefresh=Date.distantPast
     init(previewOnly:Bool=false,outboxFile:OutboxFile=OutboxFile()){self.outboxFile=outboxFile;self.previewOnly=previewOnly;sidebarExpansion=SidebarProjectExpansion(defaults:previewOnly ? nil:.standard);if previewOnly{loadingChats=false;return};if let data=UserDefaults.standard.data(forKey:"permissionRestore.v1"),let saved=try? JSONDecoder().decode([String:PermissionRestore].self,from:data){permissionRestores=saved};showsHistory=UserDefaults.standard.bool(forKey:"sidebarShowsHistory.v2");preferredChatID=UserDefaults.standard.string(forKey:Self.selectionKey) ?? "";models=ModelCatalog.load();serviceTierSelections=UserDefaults.standard.dictionary(forKey:"conversationServiceTiers.v1") as? [String:String] ?? [:];effortSelections=UserDefaults.standard.dictionary(forKey:"conversationEfforts.v1") as? [String:String] ?? [:];if let data=UserDefaults.standard.data(forKey:"conversationModels.v1"),let saved=try? JSONDecoder().decode([String:ModelChoice].self,from:data){modelSelections=saved};loadPendingOutbox(read:outboxFile.load);preservedDrafts=(try? DraftRecoveryFile().load()) ?? [];drafts=UserDefaults.standard.dictionary(forKey:"conversationDrafts") as? [String:String] ?? [:];if let data=UserDefaults.standard.data(forKey:"conversationImageDrafts"),let saved=try? JSONDecoder().decode([String:[ImageAttachment]].self,from:data){imageDrafts=saved};fileMonitor.onChange={[weak self] path in guard let self else{return};self.requestRefresh(urgent:self.confirmationPaths.contains(path),indexOnly:path.hasSuffix(".sqlite") || path.hasSuffix(".sqlite-wal"))};configureBackground();refresh();timer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){[weak self]_ in self?.refresh()};timer?.tolerance=1.5 }
@@ -546,7 +562,10 @@ final class IslandStore: ObservableObject {
     @Published var confirmationCompletion:TaskCompletionNotice?
     var confirmationConnectedAt:Double?
     @Published var confirmationTrackingError=false
-    @Published var confirmationFailedThreads=Set<String>()
+    var compactThreadHealth:[String:CompactThreadHealth]=[:]
+    @Published var compactThreadFailures:[String:CompactThreadHealth.Failure]=[:]
+    var compactFailureReads:[String:UInt64]=[:]
+    var backgroundStatusSequence:UInt64=0
     @Published var runtimeAttention:[String:IslandQuestion]=[:]
     var resolvedRequestKeys=Set<String>()
     var resolvedRequestOrder:[String]=[]
@@ -669,8 +688,26 @@ final class IslandStore: ObservableObject {
         let receiptError = !receiptCache.ready
         if confirmationReceiptError != receiptError {confirmationReceiptError=receiptError}
     }
+    @discardableResult func applyChatIndexReadResult(succeeded:Bool,error:SessionReader.IndexReadError?=nil)->Bool {
+        chatIndexReadError=succeeded ? nil:error
+        if succeeded {
+            if !chatLoadError.isEmpty {chatLoadError=""}
+            if chatIndexReadState != .ready {chatIndexReadState = .ready}
+            if loadingChats {loadingChats=false}
+            return false
+        }
+        if chatIndexReadState == .ready {
+            chatIndexReadState = .retrying
+            return true
+        }
+        if chatIndexReadState != .failed {chatIndexReadState = .failed}
+        let message="暂时无法读取对话，正在重试…"
+        if chatLoadError != message {chatLoadError=message}
+        if loadingChats {loadingChats=false}
+        return false
+    }
     func refresh(){
-        guard !previewOnly,!displaySleeping else{return}
+        guard !previewOnly,!displaySleeping,chatIndexRetry==nil else{return}
         if !outboxReady {loadPendingOutbox(read:outboxFile.load)}
         refreshWork?.cancel();refreshWork=nil;refreshDeadline = .distantFuture
         refreshSidebarMembership()
@@ -693,18 +730,17 @@ final class IslandStore: ObservableObject {
             }}
             DispatchQueue.main.async {
                 self.busy=false
-                guard self.showsHistory==includeOlder else{self.refresh();return}
-                if self.loadingChats {self.loadingChats=false}
                 switch result {
                 case .success(let values):
+                    guard self.showsHistory==includeOlder else{self.refresh();return}
                     if self.firstLoadMs==nil {self.firstLoadMs=Int(Date().timeIntervalSince(self.launchedAt)*1000)}
-                    if !self.chatLoadError.isEmpty {self.chatLoadError=""}
                     if self.desktopSidebar != values.2 {self.desktopSidebar=values.2}
                     let chats=self.mergeVoiceChats(values.0).filter{!self.hidden.contains($0.id)}
                     if self.chats != chats {self.chats=chats}
                     // A disk read begun before a disconnect cannot re-enable
                     // replies on a new connection. The fresh refresh follows.
                     if connectedSince==self.confirmationConnectedAt {self.applyAsyncQuestions(values.3)}
+                    self.applyChatIndexReadResult(succeeded:true)
                     self.refreshSidebarMembership()
                     self.finishHistoryLoads(chats)
                     if let snapshot=values.1,self.nativeMessages != snapshot.messages {self.nativeMessages=snapshot.messages}
@@ -720,16 +756,26 @@ final class IslandStore: ObservableObject {
                         self.onCompletion?(notices)
                     }
                     if connectedSince==self.confirmationConnectedAt {snapshotReady?()}
-                case .failure:
-                    let message="暂时无法读取对话，正在重试…"
-                    if self.chatLoadError != message {self.chatLoadError=message}
-                    if !self.loadingEarlier.isEmpty {self.loadingEarlier=[]}
+                case .failure(let error):
+                    if self.applyChatIndexReadResult(succeeded:false,error:error as? SessionReader.IndexReadError) {
+                        // Back off once without blocking the UI or replacing the last good list.
+                        let retry=DispatchWorkItem{[weak self] in
+                            guard let self else{return}
+                            self.chatIndexRetry=nil
+                            guard !self.displaySleeping else{return}
+                            // This fresh read also covers requests queued during the failed attempt.
+                            self.refreshPending=false;self.urgentRefreshPending=false
+                            self.refresh()
+                        }
+                        self.chatIndexRetry=retry
+                        DispatchQueue.main.asyncAfter(deadline:.now()+0.25,execute:retry)
+                    } else if !self.loadingEarlier.isEmpty {self.loadingEarlier=[]}
                 }
                 if !self.displaySleeping {self.watchLocalChanges()}
                 self.recordChatState()
                 // Events arriving during disk reads must not wait for the next
                 // two-second poll. Coalesce them into one fresh snapshot.
-                if self.refreshPending {
+                if self.refreshPending,self.chatIndexRetry==nil {
                     let urgent=self.urgentRefreshPending
                     self.refreshPending=false;self.urgentRefreshPending=false
                     self.requestRefresh(urgent:urgent)
@@ -739,18 +785,26 @@ final class IslandStore: ObservableObject {
     }
     private func recordChatState(){
         let now=Date()
-        var value:[String:Any]=["pid":ProcessInfo.processInfo.processIdentifier,"selected":selected,"loading":loadingChats,"backendReady":backendReady,"connectionPhase":backend.connectionPhase,"readError":!chatLoadError.isEmpty,"voiceActive":liveVoiceActive,
+        var value:[String:Any]=["pid":ProcessInfo.processInfo.processIdentifier,"selected":selected,"loading":loadingChats,"backendReady":backendReady,"connectionPhase":backend.connectionPhase,"readError":chatIndexReadState != .ready || chatReadFailureVisible,"voiceActive":liveVoiceActive,
             "recentWindowSeconds":SessionReader.recentWindow,"sidebarIDs":sidebarChats(at:now).map(\.id),
-            "compactFaceState":compactFaceState.rawValue,"workingCount":workingCount,"pendingQuestionCount":questionCount,
+            "compactFaceState":compactFaceState.rawValue,"compactSignal":compactSignal.code,"compactFailureSources":compactFailureSources,
+            "chatIndexRead":chatIndexReadState.rawValue,
+            "workingCount":workingCount,"pendingQuestionCount":questionCount,
             "chats":chats.filter{$0.active || $0.id==selected || SessionReader.visibleRecently($0,now:now)}.map{["id":$0.id,"lineCount":$0.lines.count,"active":$0.active,"continued":!SessionReader.visibleToday($0,now:now),"recent":SessionReader.visibleRecently($0,now:now),"latestActivityAt":$0.latestActivityAt] as [String:Any]}]
         value["dictationPreflightAtLaunch"]=dictationPreflight
+        if let failure=chatIndexReadError {
+            value["chatIndexFailedStep"]=failure.step.rawValue
+            value["chatIndexSQLiteCode"]=Int(failure.code)
+        }
         if let quota,quota.remaining(at:now) != nil {value["quotaFetchedAt"]=quota.fetchedAt.timeIntervalSince1970}
         if let ms=firstLoadMs {value["firstLoadMs"]=ms}
         guard let fingerprint=try? JSONSerialization.data(withJSONObject:value,options:.sortedKeys),fingerprint != chatStateFingerprint else{return}
-        chatStateFingerprint=fingerprint;value["checkedAt"]=Date().timeIntervalSince1970
+        value["checkedAt"]=Date().timeIntervalSince1970
         let url=BackgroundConnection.activationURL.deletingLastPathComponent().appendingPathComponent("session-state.json")
-        if let data=try? JSONSerialization.data(withJSONObject:value,options:.sortedKeys) {
-            try? data.write(to:url,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+        if let data=try? JSONSerialization.data(withJSONObject:value,options:.sortedKeys),
+           (try? data.write(to:url,options:.atomic)) != nil {
+            chatStateFingerprint=fingerprint
+            try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
         }
     }
     func finishHistoryLoads(_ chats:[Conversation]) {

@@ -85,7 +85,7 @@ struct VoiceComposer:View {
                     Image(systemName:"xmark").font(.system(size:12)).frame(width:28,height:28)
                         .background(ChatAppearance.quietControl,in:Circle()).contentShape(Circle())
                 }
-                .help("取消录音（Esc）").accessibilityLabel("取消录音，保留原草稿").accessibilityIdentifier("island-voice-cancel")
+                .help("取消听写，保留原草稿（Esc）").accessibilityLabel("取消听写，保留原草稿").accessibilityIdentifier("island-voice-cancel")
                 if session.phase == .recording {
                     VoiceWaveform(signal:signal).frame(maxWidth:.infinity).frame(height:28)
                         .accessibilityElement(children:.ignore).accessibilityLabel("正在录音，实时音量")
@@ -112,8 +112,8 @@ struct VoiceComposer:View {
                         }
                     }
                     .disabled(!session.canFinish).opacity(session.canFinish ? 1:0.45)
-                    .help("停止录音并放入草稿（回车）")
-                    .accessibilityLabel("停止录音并放入草稿").accessibilityIdentifier("island-voice-insert")
+                    .help(session.phase == .ready ? "放入草稿（回车）" : "停止录音并放入草稿（回车）")
+                    .accessibilityLabel(Text(session.phase == .ready ? "放入草稿" : "停止录音并放入草稿")).accessibilityIdentifier("island-voice-insert")
                 }
             }.frame(minHeight:28)
             if !session.text.isEmpty {
@@ -140,7 +140,7 @@ final class VoiceKeyboardView:NSView {
     override var acceptsFirstResponder:Bool {true}
     override func hitTest(_ point:NSPoint)->NSView? {nil}
     func handle(_ event:NSEvent)->Bool {
-        guard let command=VoiceKeyCommand.command(event) else{return false}
+        guard installedPanel?.voiceKeyOwner==owner,let command=VoiceKeyCommand.command(event) else{return false}
         if !event.isARepeat {switch command {case .stop:stop?();case .cancel:cancel?()}}
         return true
     }

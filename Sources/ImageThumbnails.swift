@@ -31,7 +31,7 @@ enum LocalImageFile {
         return complete ? bytes:nil
     }
     static func bitmap(_ path:String,maximumPixel:Int)->CGImage? {
-        guard let bytes=data(path),let source=CGImageSourceCreateWithData(bytes as CFData,nil),
+        guard let bytes=data(path),let source=CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),
               let properties=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
               let width=properties[kCGImagePropertyPixelWidth] as? Int,
               let height=properties[kCGImagePropertyPixelHeight] as? Int,
@@ -103,6 +103,8 @@ final class ImageThumbnailStore:ObservableObject {
         if let image=cache.object(forKey:path as NSString){return image}
         lock.lock()
         guard pending[path]==nil,(failedUntil[path] ?? .distantPast)<Date() else{lock.unlock();return nil}
+        // finish can populate the cache between the fast lookup and this lock.
+        if let image=cachedImage(path){lock.unlock();return image}
         let token=UUID();pending[path]=token;lock.unlock()
         workers.addOperation{[weak self] in
             guard let self=self,self.isPending(path,token:token) else{return}

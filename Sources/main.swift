@@ -78,11 +78,13 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     var questionPrompt:QuestionPromptController?
     private lazy var focus=IslandFocusMonitor{[weak self] muted in self?.setAutomaticSilence(muted)}
     private var focusEpoch=0
+    private let pendingMenu=PendingMenuState()
     func setAutomaticSilence(_ muted:Bool) {
         focusEpoch+=1
+        pendingMenu.paused=true
+        questionPrompt?.silenced=true
         store.onConfirmationSnapshot=nil
         if muted {
-            questionPrompt?.silenced=true
             completionToast?.silenced=true
             return
         }
@@ -93,8 +95,11 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         store.onConfirmationSnapshot={ [weak self] in
             guard let self,self.focusEpoch==epoch,!self.store.displaySleeping else{return}
             self.store.onConfirmationSnapshot=nil
+            self.pendingMenu.paused=false
             self.questionPrompt?.silenced=false
         }
+        // Store captures this callback at read start. Its normal 15-second
+        // refresh and wake path retry failed or superseded reads.
         store.requestRefresh()
     }
     @objc private func refreshFocus(){focus.refresh()}
@@ -112,7 +117,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         AppUpdater.shared.start()
         badge=panel();badge.hasShadow=false
         content=panel(acceptsKeyboard:true);content.hasShadow=true
-        let b=HoverHost(rootView:BadgeView(store:store,open:{[weak self] in self?.expand(activate:true)},voice:{[weak self] in self?.openLiveVoice()}));b.sizingOptions=[]
+        let b=HoverHost(rootView:BadgeView(pendingMenu:pendingMenu,store:store,open:{[weak self] in self?.expand(activate:true)},voice:{[weak self] in self?.openLiveVoice()},revealPending:{[weak self] in self?.revealPendingQuestions()}));b.sizingOptions=[]
         b.enter={[weak self]in self?.setCompactHover(true)};badge.contentView=b
         liveVoice=LiveVoiceController(store:store)
         liveVoice?.openChat={[weak self] id in self?.openCodex(id)}
@@ -132,7 +137,10 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
             centerX:{[weak self] in self?.screen?.frame.midX ?? 0},
             canPresent:{[weak self] in self?.store.displaySleeping == false && self?.store.confirmationQuestions.isEmpty==true},
             open:{[weak self] notice in self?.openCodex(notice.threadID)})
-        store.onCompletion={[weak self] notices in self?.completionToast?.enqueue(notices)}
+        store.onCompletion={ [weak self] notices in
+            self?.focus.refresh()
+            self?.completionToast?.enqueue(notices)
+        }
         questionPrompt=QuestionPromptController(store:store,area:{[weak self] in
             guard let self,let screen=self.screen else{return .zero}
             return self.usableArea(screen)
@@ -143,8 +151,11 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
             if let voice=self.liveVoice?.panel,voice.isVisible {occupied.append(voice.frame)}
             return occupied
         },open:{[weak self] question in self?.store.openOriginal(threadID:question.threadID)})
-        store.onQuestion={[weak self] in self?.presentQuestion()}
-        setAutomaticSilence(true)
+        store.onQuestion={ [weak self] in self?.presentQuestion() }
+        // Start closed. The monitor always delivers its first result, even
+        // when the initial state is unreadable or already muted.
+        questionPrompt?.silenced=true
+        completionToast?.silenced=true
         questionPrompt?.beforePresent={ [weak self] in self?.focus.refresh() }
         completionToast?.beforePresent={ [weak self] in self?.focus.refresh() }
         focus.readabilityChanged={ [weak self] failed in self?.store.focusReadFailed=failed }
@@ -279,7 +290,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         if compactGeometry != geometry {
             compactGeometry=geometry
             if let host=badge.contentView as? HoverHost<BadgeView> {
-                host.rootView=BadgeView(store:store,geometry:geometry,open:{[weak self] in self?.expand(activate:true)},voice:{[weak self] in self?.openLiveVoice()})
+                host.rootView=BadgeView(pendingMenu:pendingMenu,store:store,geometry:geometry,open:{[weak self] in self?.expand(activate:true)},voice:{[weak self] in self?.openLiveVoice()},revealPending:{[weak self] in self?.revealPendingQuestions()})
             }
         }
         let badgeFrame=geometry.displayFrame(hovered:store.compactHovered)
@@ -442,6 +453,10 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         questionPrompt?.reposition()
     }
     func presentQuestion(){questionPrompt?.presentPending()}
+    private func revealPendingQuestions(){
+        guard !pendingMenu.paused else{return}
+        questionPrompt?.revealPending()
+    }
     func outsideClick(mouse:NSPoint,eventWindow:NSWindow?=nil){
         if let panel=questionPrompt?.panel,eventWindow === panel || (panel.isVisible && panel.frame.contains(mouse)) {return}
         if let panel=liveVoice?.panel,panel.isVisible,!panel.frame.contains(mouse),!badge.frame.contains(mouse) {liveVoice?.hide()}

@@ -47,10 +47,11 @@ struct GPTProjectFilesPane:View {
     var body:some View {
         VStack(alignment:.leading,spacing:8) {
             HStack {
-                Text("项目文件").font(.system(size:15,weight:.semibold))
-                Text(project?.name ?? target.destination.title).foregroundStyle(ChatAppearance.secondaryInk).lineLimit(1)
+                Text("项目文件").font(.system(size:15,weight:.semibold)).fixedSize()
+                let name=project?.name ?? target.destination.title
+                Text(name).foregroundStyle(ChatAppearance.secondaryInk).lineLimit(1).truncationMode(.middle).help(name)
                 Spacer(minLength:4)
-                Button("关闭"){tabs.filePanel=nil}
+                Button("关闭"){if current {tabs.filePanel=nil}}.fixedSize()
                     .accessibilityIdentifier("island-gpt-files-close")
             }
             if !editable {
@@ -91,9 +92,9 @@ struct GPTProjectFilesPane:View {
                     .accessibilityIdentifier("island-gpt-files-empty")
             }
             ScrollView {
-                VStack(alignment:.leading,spacing:3) {
+                LazyVStack(alignment:.leading,spacing:3) {
                     ForEach(rows) {file in
-                        Button {open(file)} label:{
+                        Button {if selected==nil {open(file)}} label:{
                             HStack(spacing:8) {
                                 Image(systemName:file.kind == .image ? "photo":"doc").frame(width:16)
                                     .foregroundStyle(ChatAppearance.secondaryInk)
@@ -154,11 +155,12 @@ struct GPTProjectFilesPane:View {
         }
     }
 
-    private func run<T>(editing:Bool=false,_ operation:@escaping(GPTProjectFiles)throws->T,apply:@escaping(T)->Void) {
+    private func run<T>(editing:Bool=false,onStart:()->Void={},_ operation:@escaping(GPTProjectFiles)throws->T,apply:@escaping(T)->Void) {
         guard job==nil,current else{return}
         guard let store=try? GPTProjectFiles(history:GPTHistory(account),destination:target.destination) else {
             notice="项目文件不可用。";return
         }
+        onStart()
         let write=editing ? UUID():nil
         if let write {
             Self.writes[write]=target.destination
@@ -186,8 +188,8 @@ struct GPTProjectFilesPane:View {
     }
 
     private func open(_ file:GPTProjectFile) {
-        selected=file;preview=nil;notice=""
-        run({try GPTProjectFilePreview.load(file,store:$0)}){preview=$0}
+        guard chooser==nil else{return}
+        run(onStart:{selected=file;preview=nil;notice=""}, {try GPTProjectFilePreview.load(file,store:$0)}){preview=$0}
     }
 
     private func pick(_ selection:Selection) {

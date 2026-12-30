@@ -6,10 +6,10 @@ struct IslandGPTStatus:View {
     var body:some View {
         HStack(spacing:5) {
             if plan.waiting {
-                Button("取消登录"){plan.cancelLogin()}
+                Button {plan.cancelLogin()} label:{Image(systemName:"xmark.circle").frame(width:28,height:28)}
+                    .buttonStyle(IslandHoverStyle()).help("取消登录").accessibilityLabel("取消登录")
             } else if plan.busy {
-                ProgressView().controlSize(.mini)
-                Text("GPT 连接中")
+                ProgressView().controlSize(.mini).help("GPT 连接中").accessibilityLabel("GPT 连接中")
             } else {
                 if let account=plan.account {
                     Menu {
@@ -20,10 +20,11 @@ struct IslandGPTStatus:View {
                         Divider()
                         Button("退出登录"){confirmingLogout=true}
                     } label:{Image(systemName:"person.crop.circle").font(.system(size:15)).frame(width:20,height:26)}
-                        .menuStyle(.borderlessButton).fixedSize().disabled(plan.locked)
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().disabled(plan.locked)
                         .help(account.email+" · 查看 GPT 用量").accessibilityLabel("ChatGPT 账号与用量")
                 } else {
-                    Text("GPT 未登录").foregroundStyle(ChatAppearance.secondaryInk)
+                    Image(systemName:"person.crop.circle.badge.questionmark").font(.system(size:15))
+                        .foregroundStyle(ChatAppearance.secondaryInk).help("GPT 未登录").accessibilityLabel("GPT 未登录")
                 }
             }
         }.font(.system(size:11)).lineLimit(1)

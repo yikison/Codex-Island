@@ -18,6 +18,57 @@ struct LiveQuestionRequest {
     var key:String {IslandStore.requestKey(id,thread:connection == nil ? nil:threadID,connection:connection)}
 }
 
+struct CompactThreadHealth {
+    enum Runtime:String {case notLoaded,idle,active,systemError}
+    enum TurnStatus:String {case inProgress,completed,interrupted,failed}
+    struct Turn {
+        let id:String
+        let status:TurnStatus
+        init?(_ value:[String:Any]) {
+            guard let id=value["id"] as? String,!id.isEmpty,
+                  let raw=value["status"] as? String,let status=TurnStatus(rawValue:raw) else{return nil}
+            self.id=id;self.status=status
+        }
+    }
+    var runtime:Runtime?
+    var turn:Turn?
+    var retired:[String]=[]
+    var revision:UInt64=0
+    var lastStatusRead:UInt64=0
+    var lastConfirmationRead:UInt64=0
+
+    struct Failure:OptionSet {
+        let rawValue:Int
+        static let system=Self(rawValue:1)
+        static let turn=Self(rawValue:2)
+    }
+    var failure:Failure {
+        var result:Failure=[]
+        if runtime == .systemError {result.insert(.system)}
+        if turn?.status == .failed {result.insert(.turn)}
+        return result
+    }
+    mutating func replaceTurn(_ next:Turn?) {
+        if let prior=turn?.id,prior != next?.id {
+            retired.append(prior)
+            if retired.count>8 {retired.removeFirst()}
+        }
+        turn=next
+    }
+    mutating func setRuntime(_ value:Runtime) {
+        // Idle can follow a failed turn. Unloading retires the turn; an
+        // ordinary runtime transition cannot establish which turn is current.
+        if value == .notLoaded {replaceTurn(nil)}
+        runtime=value
+    }
+}
+
+private struct BackgroundStatusRead {
+    let connection:UUID
+    let revision:UInt64
+    let sequence:UInt64
+}
+
 extension IslandStore {
     var submittedAnswerIDs:Set<String> {
         Set(outbox.filter{item in
@@ -51,7 +102,7 @@ extension IslandStore {
     var automaticQuestions:[IslandQuestion] {
         guard backendReady,!displaySleeping else{return []}
         return confirmationQuestions.filter{q in
-            !answeredQuestions.contains(q.id) && canAnswerConfirmation(q)
+            !answeredQuestions.contains(q.id) && isConfirmationVisible(q)
         }
     }
     var questionCount:Int {
@@ -63,11 +114,15 @@ extension IslandStore {
                 return runtimeAttention[q.threadID]?.id==q.id ||
                     q.requestID.map{liveRequests[$0] != nil && questionErrors[q.id]==nil}==true
             }
-            return !answeredQuestions.contains(q.id) && canAnswerConfirmation(q) && !confirmationBusy(q)
+            return !answeredQuestions.contains(q.id) && isConfirmationVisible(q) && !confirmationBusy(q)
         }.count
     }
-    var currentActionableQuestions:[IslandQuestion] {automaticQuestions.filter{$0.threadID==selected}}
+    var currentActionableQuestions:[IslandQuestion] {automaticQuestions.filter{$0.threadID==selected && canAnswerConfirmation($0)}}
     func canAnswerConfirmation(_ question:IslandQuestion)->Bool {
+        (question.requestID != nil || chatIndexReadable) && isConfirmationVisible(question)
+    }
+    // Keep pending indicators based on the retained snapshot during the quiet retry.
+    private func isConfirmationVisible(_ question:IslandQuestion)->Bool {
         guard backendReady,!displaySleeping,!question.readOnly else{return false}
         if let key=question.requestID {
             guard let request=liveRequests[key],request.threadID==question.threadID,
@@ -184,12 +239,15 @@ extension IslandStore {
                 self.unverifiedAsyncThreads.formUnion(self.asyncQuestions.map(\.threadID))
                 self.recheckParkedConfirmations()
                 self.requestRefresh()
-                self.refreshQuota(force:true);self.subscribed=[];self.subscribeVisible();self.backend.rpc("model/list",[:]){result in
+                self.refreshQuota(force:true);self.subscribed=[];self.subscribeVisible()
+                for thread in self.compactThreadFailures.keys.sorted() {self.recheckCompactFailure(thread)}
+                self.backend.rpc("model/list",[:]){result in
                 if case .success(let value)=result,let data=value["data"] as? [[String:Any]] {
                     let choices=ModelCatalog.live(data)
                     if !choices.isEmpty {self.models=choices}
                 }
             }} else {
+                self.compactFailureReads.removeAll()
                 self.confirmationConnectedAt=nil;self.parkConfirmations();self.unverifiedAsyncThreads.formUnion(self.asyncQuestions.map(\.threadID));self.permissionStates=[:];self.subscribed=[];self.preparedThreads=[];self.seenQuestions=[];self.attentionQuestion=nil;self.updateSideActivityWatches();self.onBackendLost?()
             }
         }
@@ -197,14 +255,13 @@ extension IslandStore {
         if !previewOnly {backend.connectIfEnabled()}
     }
     func recheckParkedConfirmations(){
-        let generation=backend.connectionIdentity
         let threads=Set(parkedRequests.values.map(\.threadID)).union(runtimeAttention.keys)
         for thread in threads {
+            let read=beginBackgroundStatusRead(thread)
             backend.rpc("thread/read",["threadId":thread,"includeTurns":false]){[weak self] result in
-                guard let self,self.backendReady,generation==self.backend.connectionIdentity,
-                      case .success(let value)=result,let info=value["thread"] as? [String:Any],
+                guard let self,case .success(let value)=result,let info=value["thread"] as? [String:Any],
                       info["id"] as? String==thread,let state=info["status"] as? [String:Any] else{return}
-                self.observeConfirmationStatus(state,thread:thread)
+                self.applyBackgroundStatusRead(state,thread:thread,read:read,updateConfirmations:true)
             }
         }
     }
@@ -237,10 +294,11 @@ extension IslandStore {
             };return
         }
         if QuickIdeaPreparation.prepare(chat,idea:QuickIdeaDraft.load(),rpc:{method,params,done in self.backend.rpc(method,params,completion:done)},completion:completion) {return}
+        let read=beginBackgroundStatusRead(chat.id)
         backend.rpc("thread/read",["threadId":chat.id,"includeTurns":false]){result in
             guard case .success(let value)=result else{completion(result);return}
             guard let thread=value["thread"] as? [String:Any],thread["id"] as? String==chat.id else{completion(.failure(BackendFailure(message:"后台会话身份未通过核对")));return}
-            if let state=thread["status"] as? [String:Any] {self.observeConfirmationStatus(state,thread:chat.id)}
+            if let state=thread["status"] as? [String:Any] {self.applyBackgroundStatusRead(state,thread:chat.id,read:read,updateConfirmations:true)}
             let status=(thread["status"] as? [String:Any])?["type"] as? String
             if chat.active && status=="notLoaded" {
                 completion(.failure(BackendFailure(message:"原会话仍在另一个后台运行，请先完成共享后台切换")));return
@@ -407,17 +465,98 @@ extension IslandStore {
             self.refresh()
         }
     }
+    private func markBackgroundThreadUpdate(_ thread:String) {
+        compactThreadHealth[thread,default:CompactThreadHealth()].revision+=1
+    }
+    private func beginBackgroundStatusRead(_ thread:String)->BackgroundStatusRead {
+        backgroundStatusSequence+=1
+        return BackgroundStatusRead(connection:backend.connectionIdentity,
+            revision:compactThreadHealth[thread]?.revision ?? 0,sequence:backgroundStatusSequence)
+    }
+    private func currentBackgroundStatusRead(_ read:BackgroundStatusRead,thread:String)->Bool {
+        backendReady && read.connection==backend.connectionIdentity && read.revision==(compactThreadHealth[thread]?.revision ?? 0)
+    }
+    private func saveCompactThreadHealth(_ state:CompactThreadHealth,thread:String) {
+        compactThreadHealth[thread]=state
+        let failure=state.failure
+        if (compactThreadFailures[thread] ?? []) != failure {
+            compactThreadFailures[thread]=failure.isEmpty ? nil:failure
+            requestRefresh()
+        }
+    }
+    private func applyBackgroundStatusRead(_ status:[String:Any],thread:String,read:BackgroundStatusRead,updateConfirmations:Bool) {
+        var state=compactThreadHealth[thread] ?? CompactThreadHealth()
+        guard currentBackgroundStatusRead(read,thread:thread),
+              let raw=status["type"] as? String,let runtime=CompactThreadHealth.Runtime(rawValue:raw) else{return}
+        if read.sequence>=state.lastStatusRead {
+            state.lastStatusRead=read.sequence
+            state.setRuntime(runtime)
+        }
+        let updateAttention=updateConfirmations && read.sequence>=state.lastConfirmationRead
+        if updateAttention {state.lastConfirmationRead=read.sequence}
+        saveCompactThreadHealth(state,thread:thread)
+        if updateAttention {applyConfirmationAttention(status,thread:thread,type:raw)}
+    }
+    func recheckCompactFailure(_ thread:String) {
+        guard backendReady,compactFailureReads[thread]==nil else{return}
+        let read=beginBackgroundStatusRead(thread)
+        compactFailureReads[thread]=read.sequence
+        func finish() {
+            guard compactFailureReads[thread]==read.sequence else{return}
+            compactFailureReads[thread]=nil
+            // A newer same-thread event can invalidate either half of the read.
+            if backendReady,read.connection==backend.connectionIdentity,
+               compactThreadHealth[thread]?.runtime != .notLoaded,
+               !currentBackgroundStatusRead(read,thread:thread) {recheckCompactFailure(thread)}
+        }
+        backend.rpc("thread/read",["threadId":thread,"includeTurns":false],timeout:6){result in
+            guard self.compactFailureReads[thread]==read.sequence,self.currentBackgroundStatusRead(read,thread:thread),
+                  case .success(let value)=result,
+                  let info=value["thread"] as? [String:Any],info["id"] as? String==thread,
+                  let status=info["status"] as? [String:Any],let raw=status["type"] as? String,
+                  CompactThreadHealth.Runtime(rawValue:raw) != nil else{finish();return}
+            self.applyBackgroundStatusRead(status,thread:thread,read:read,updateConfirmations:false)
+            guard self.compactThreadHealth[thread]?.turn != nil,!self.backend.usesDesktopIPC else{finish();return}
+            // Runtime status alone cannot distinguish an idle failed turn from
+            // a newer successful one. Require the known turn in the ordered page
+            // so a stale page containing only past turns cannot clear a failure.
+            self.backend.rpc("thread/turns/list",["threadId":thread,"limit":8,"sortDirection":"desc","itemsView":"notLoaded"],timeout:6){result in
+                defer{finish()}
+                guard self.compactFailureReads[thread]==read.sequence,self.currentBackgroundStatusRead(read,thread:thread),
+                      case .success(let value)=result,
+                      value["threadId"]==nil || value["threadId"] as? String==thread,
+                      let rows=value["data"] as? [[String:Any]],let row=rows.first,let turn=CompactThreadHealth.Turn(row),
+                      var state=self.compactThreadHealth[thread],state.runtime != .notLoaded,
+                      let known=state.turn,rows.contains(where:{$0["id"] as? String==known.id}),
+                      known.id != turn.id || known.status == .inProgress,
+                      !state.retired.contains(turn.id),state.runtime != .active || turn.status == .inProgress else{return}
+                state.replaceTurn(turn)
+                self.saveCompactThreadHealth(state,thread:thread)
+            }
+        }
+    }
     func observeConfirmationStatus(_ status:[String:Any],thread:String) {
-        guard let type=status["type"] as? String else{return}
+        guard let type=status["type"] as? String,let runtime=CompactThreadHealth.Runtime(rawValue:type) else{return}
+        markBackgroundThreadUpdate(thread)
+        var state=compactThreadHealth[thread] ?? CompactThreadHealth()
+        let previous=state.runtime
+        state.setRuntime(runtime)
+        saveCompactThreadHealth(state,thread:thread)
+        applyConfirmationAttention(status,thread:thread,type:type)
+        if previous != runtime,(runtime == .idle || runtime == .active),state.turn?.status == .failed {
+            recheckCompactFailure(thread)
+        }
+    }
+    private func applyConfirmationAttention(_ status:[String:Any],thread:String,type:String) {
         let flags=status["activeFlags"] as? [String] ?? []
-        if type=="systemError" {confirmationFailedThreads.insert(thread)}
-        else if type=="active" || type=="idle" {confirmationFailedThreads.remove(thread)}
         if type=="active",flags.contains("waitingOnApproval") || flags.contains("waitingOnUserInput") {
             let title=flags.contains("waitingOnApproval") ? "原对话有操作等待确认":"原对话正在等待你的输入"
             if runtimeAttention[thread]?.title != title {
                 runtimeAttention[thread]=IslandQuestion(id:"attention:"+thread,threadID:thread,title:title,options:[],
                     timestamp:Date().timeIntervalSince1970,allowsText:false,readOnly:true)
             }
+        } else if type=="notLoaded" {
+            runtimeAttention[thread]=nil
         } else if type=="idle" || type=="active" || type=="systemError" {
             runtimeAttention[thread]=nil
             if type=="idle" || status["activeFlags"] is [String] {
@@ -427,6 +566,26 @@ extension IslandStore {
                 }
             }
         }
+    }
+    private func observeCompactTurn(_ value:[String:Any],started:Bool,thread:String) {
+        guard let turn=CompactThreadHealth.Turn(value),started == (turn.status == .inProgress) else{return}
+        var state=compactThreadHealth[thread] ?? CompactThreadHealth()
+        guard !state.retired.contains(turn.id),started || state.runtime != .notLoaded else{return}
+        if let current=state.turn {
+            if current.id==turn.id,current.status != .inProgress {return}
+            if current.id != turn.id,!started {
+                // The start may have been missed, or this terminal event may
+                // belong to an older turn. Turn IDs are opaque; verify order.
+                markBackgroundThreadUpdate(thread)
+                recheckCompactFailure(thread)
+                return
+            }
+        }
+        state.revision+=1
+        if started {state.runtime = .active}
+        state.replaceTurn(turn)
+        saveCompactThreadHealth(state,thread:thread)
+        if turn.status == .completed,state.runtime == .systemError {recheckCompactFailure(thread)}
     }
     func receiveBackgroundEvent(_ value:[String:Any]){
         if let generation=value["islandConnectionIdentity"] as? String,
@@ -441,12 +600,16 @@ extension IslandStore {
         if method=="thread/settings/updated",let thread=params["threadId"] as? String,let settings=params["threadSettings"] as? [String:Any] {recordServiceTier(settings,thread:thread);recordPermissions(settings,thread:thread);return}
         if method=="account/rateLimits/updated" {refreshQuota();return}
         if ["thread/closed","thread/archived","thread/deleted"].contains(method),let thread=params["threadId"] as? String {
-            runtimeAttention[thread]=nil;confirmationFailedThreads.remove(thread)
+            observeConfirmationStatus(["type":"notLoaded"],thread:thread)
             preparedThreads.remove(thread);subscribed.remove(thread);permissionStates[thread]=nil
             retireRequests(thread:thread,turn:nil)
             requestRefresh();return
         }
         let connection=value["islandConnectionIdentity"] as? String
+        if let thread=params["threadId"] as? String,
+           value["id"] != nil || method=="serverRequest/resolved" || method=="island/replyRejected" {
+            markBackgroundThreadUpdate(thread)
+        }
         if method=="island/replyRejected",let id=params["requestId"] {
             let key=Self.requestKey(id,thread:params["threadId"] as? String,connection:connection)
             if var request=liveRequests[key],connection==nil || request.turnID==params["turnId"] as? String {
@@ -503,13 +666,22 @@ extension IslandStore {
             return
         }
         if let thread=params["threadId"] as? String {
-            if method=="turn/started" {confirmationFailedThreads.remove(thread);confirmationCompletion=nil}
+            if method=="turn/started" {
+                if let turn=params["turn"] as? [String:Any] {observeCompactTurn(turn,started:true,thread:thread)}
+                confirmationCompletion=nil
+            }
             if method=="turn/completed" {
-                runtimeAttention[thread]=nil
-                if (params["turn"] as? [String:Any])?["status"] as? String=="failed" {confirmationFailedThreads.insert(thread)}
+                let turn=params["turn"] as? [String:Any]
+                let finished=turn?["id"] as? String
+                let health=compactThreadHealth[thread]
+                if let finished,!finished.isEmpty,health?.retired.contains(finished) != true,
+                   health?.turn?.status != .inProgress || health?.turn?.id==finished {
+                    runtimeAttention[thread]=nil
+                }
+                if let turn {observeCompactTurn(turn,started:false,thread:thread)}
                 if sideErrors[thread]=="已请求停止，等待本轮结束。" {sideErrors[thread]=nil}
-                if let finished=(params["turn"] as? [String:Any])?["id"] as? String {
-                    retireRequests(thread:thread,turn:finished,cancelled:["failed","interrupted"].contains((params["turn"] as? [String:Any])?["status"] as? String ?? ""))
+                if let finished {
+                    retireRequests(thread:thread,turn:finished,cancelled:["failed","interrupted"].contains(turn?["status"] as? String ?? ""))
                 }
                 startQueueIfIdle(thread)
             }
@@ -545,7 +717,7 @@ extension IslandStore {
     }
     func announceQuestions(){
         let questions=automaticQuestions
-        for q in questions where !seenQuestions.contains(q.id) {
+        for q in questions where !seenQuestions.contains(q.id) && canAnswerConfirmation(q) {
             seenQuestions.insert(q.id);attentionQuestion=q.id
             onQuestion?()
         }

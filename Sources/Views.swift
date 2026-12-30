@@ -21,6 +21,88 @@ final class IslandWindowUpdates:ObservableObject {
     }
 }
 
+private struct IslandModeSwitch:View {
+    let gpt:Bool
+    let compact:Bool
+    let select:(IslandChatMode)->Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+    private var half:CGFloat {compact ? 47:55}
+
+    var body:some View {
+        HStack(spacing:0) {
+            segment("GPT",.gpt,gpt)
+            segment("Codex",.codex,!gpt)
+        }
+        .frame(width:half*2,height:24)
+        .padding(2)
+        .background(ChatAppearance.sidebarSelection,in:Capsule())
+        .overlay { Capsule().strokeBorder(ChatAppearance.ink.opacity(contrast == .increased ? 0.35:0.09),lineWidth:1).allowsHitTesting(false) }
+        .fixedSize()
+        .accessibilityElement(children:.contain)
+        .accessibilityLabel("聊天模式").accessibilityIdentifier("island-chat-mode")
+    }
+
+    private func segment(_ title:String,_ mode:IslandChatMode,_ selected:Bool)->some View {
+        Button {select(mode)} label:{
+            Text(title).font(.system(size:11,weight:.semibold))
+                .foregroundStyle(selected ? ChatAppearance.canvas:contrast == .increased ? ink:secondaryInk)
+                .frame(width:half,height:24)
+                .background(selected ? ChatAppearance.ink:Color.clear,in:Capsule())
+                .contentShape(Rectangle())
+                .animation(reduceMotion ? nil:.easeOut(duration:0.12),value:selected)
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected:[])
+            .accessibilityIdentifier(mode == .gpt ? "island-mode-gpt":"island-mode-codex")
+            .help(title+(mode == .gpt ? "（⌘1）":"（⌘2）"))
+    }
+}
+
+private struct GPTReplyCount:View {
+    @ObservedObject var tabs:GPTTabs
+    @ObservedObject private var plan=ChatGPTPlan.shared
+    @StateObject private var replies=ReplyCounter()
+
+    var body:some View {
+        let pages:[IslandGPTSession]=plan.account?.id != nil && plan.account?.id==tabs.owner && !plan.sending.isEmpty
+            ? (tabs.list.pages+tabs.parked).filter{plan.sending.contains($0.id)} : []
+        HeaderActivity(count:replies.count,label:"回复中",detail:"灵动岛当前 GPT 账号 · 包含后台和已收起的对话")
+            .accessibilityIdentifier("island-gpt-active-count")
+            // Reopening a record can replace its session without changing its UUID.
+            .onChange(of:pages.map { ObjectIdentifier($0) },initial:true) { _,_ in
+                replies.observe(pages)
+            }
+    }
+}
+
+private final class ReplyCounter:ObservableObject {
+    @Published private(set) var count=0
+    private var subscription:AnyCancellable?
+
+    // Saving or retrying a received reply also holds the plan's send lock.
+    func observe(_ pages:[IslandGPTSession]) {
+        subscription=pages.reduce(Just(0).eraseToAnyPublisher()) { total,page in
+            total.combineLatest(page.$sending,page.$pendingSave.map { $0 != nil }) { n,sending,pending in
+                n + (sending && !pending ? 1:0)
+            }.eraseToAnyPublisher()
+        }.sink { [weak self] value in
+            if self?.count != value {self?.count=value}
+        }
+    }
+}
+
+private struct HeaderActivity:View {
+    let count:Int
+    let label:String
+    let detail:String
+    var body:some View {
+        HStack(spacing:4) {
+            Circle().fill(count>0 ? Color.green:Color.gray.opacity(0.6)).frame(width:5,height:5)
+            Text(count>0 ? label+" \(count)":"空闲").monospacedDigit().minimumScaleFactor(0.85)
+        }.font(.system(size:10)).foregroundStyle(secondaryInk).lineLimit(1)
+            .help(detail).accessibilityElement(children:.combine).accessibilityHint(detail)
+    }
+}
+
 struct IslandView:View {
     let store:IslandStore
     @StateObject private var updates:IslandWindowUpdates
@@ -299,55 +381,53 @@ struct IslandView:View {
     }
 
     private func header(width:CGFloat)->some View {
-        HStack(spacing:width < 560 ? 3:6){
-            Picker("聊天模式",selection:Binding(get:{store.showingGPT ? IslandChatMode.gpt:.codex},set:selectMode)) {
-                Text("GPT").tag(IslandChatMode.gpt)
-                Text("Codex").tag(IslandChatMode.codex)
-            }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width:width < 560 ? 102:112)
-                .accessibilityIdentifier("island-chat-mode").help("GPT（⌘1）  Codex（⌘2）")
-            if store.showingGPT {
-                Button {gpt.sidebar.toggle()} label:{
-                    Image(systemName:"sidebar.left").font(.system(size:13)).frame(width:28,height:28).contentShape(Rectangle())
-                }.buttonStyle(IslandHoverStyle()).help("本机历史与项目（⇧⌘S）").accessibilityLabel("切换 GPT 侧边栏")
-                // This snapshot belongs to Codex, including when GPT is selected.
-                QuotaHeader(snapshot:store.quota,active:store.activeCount>0,expanded:store.expanded,
-                            error:store.quotaError,compact:width<720,sourceLabel:"Codex")
-                IslandGPTStatus()
-                HStack(spacing:5) {
-                    Spacer(minLength:8)
-                    if layout.snapReady {Text("松手吸附")}
-                    else if width<585 {EmptyView()}
-                    else if store.questionCount>0 {Text("Codex 待确认 · \(store.questionCount)")}
-                    else if store.activeCount>0 {Text("Codex 进行中 · \(store.activeCount)")}
-                }.font(.system(size:10)).foregroundStyle(secondaryInk).lineLimit(1)
-                    .frame(maxWidth:.infinity,maxHeight:.infinity)
-                    .overlay{IslandDragRegion(kind:.move,action:drag)}
-            } else {
-            let sidebarAction=layout.showsSidebar ? "收起侧边栏":"展开侧边栏"
-            Button(action:toggleSidebar) {
+        let small=width<600
+        let showingGPT=store.showingGPT
+        let sidebarOpen=showingGPT ? gpt.sidebar:layout.showsSidebar
+        let sidebarAction=sidebarOpen ? "收起侧边栏":"展开侧边栏"
+        let active=store.activeCount
+        return HStack(spacing:width<520 ? 1:width<700 ? 3:6) {
+            IslandModeSwitch(gpt:showingGPT,compact:small,select:selectMode)
+            Button {
+                if showingGPT {gpt.sidebar.toggle()} else {toggleSidebar()}
+            } label:{
                 Image(systemName:"sidebar.left").font(.system(size:13))
                     .frame(width:28,height:28).contentShape(Rectangle())
             }.buttonStyle(IslandHoverStyle()).help(sidebarAction+"（⇧⌘S）").accessibilityLabel(sidebarAction)
                 .accessibilityIdentifier("island-toggle-sidebar")
-            Button {store.choosingConnection=true} label:{
-                Image(systemName:store.backendReady ? "link":"exclamationmark.bubble")
-                    .font(.system(size:12)).foregroundStyle(store.backendReady ? Color.green:secondaryInk)
-                    .frame(width:26,height:28).contentShape(Rectangle())
-            }.buttonStyle(IslandHoverStyle()).help(store.backendLabel)
-                .accessibilityLabel("Codex 连接，"+store.backendLabel).accessibilityIdentifier("island-connection-options")
-            HStack(spacing:7){
-            Circle().fill(store.chatLoadError.isEmpty && store.activeCount>0 ? Color.green:Color.gray.opacity(0.6)).frame(width:5,height:5)
-            Text(store.confirmationTrackingNotice != nil ? "确认恢复重试中":!store.chatLoadError.isEmpty ? "状态待更新":store.loadingChats ? "正在加载":store.activeCount>0 ? "\(store.activeCount) 个任务进行中":store.backendReady ? "空闲":"未连接")
-                .font(.system(size:10)).foregroundStyle(secondaryInk).lineLimit(1).fixedSize()
-                .help(store.confirmationTrackingNotice ?? store.chatLoadError)
-            QuotaHeader(snapshot:store.quota,active:store.activeCount>0,expanded:store.expanded,error:store.quotaError,compact:width<675)
-            Spacer()
-            if layout.snapReady {Text("松手吸附").font(.system(size:10)).foregroundStyle(Color.green)}
-            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            Group {
+                if showingGPT {IslandGPTStatus()}
+                else {
+                    Button {store.choosingConnection=true} label:{
+                        Image(systemName:store.backendReady ? "link":"exclamationmark.bubble")
+                            .font(.system(size:12)).foregroundStyle(store.backendReady ? Color.green:secondaryInk)
+                            .frame(width:28,height:28).contentShape(Rectangle())
+                    }.buttonStyle(IslandHoverStyle()).help(store.backendLabel)
+                        .accessibilityLabel("Codex 连接，"+store.backendLabel).accessibilityIdentifier("island-connection-options")
+                }
+            }.frame(width:28,height:28)
+            HStack(spacing:small ? 2:6) {
+                Group {
+                    if showingGPT {GPTReplyCount(tabs:gpt)}
+                    else if store.confirmationTrackingNotice != nil || !store.chatLoadError.isEmpty || store.loadingChats {
+                        Text(store.confirmationTrackingNotice != nil ? "恢复中":store.loadingChats ? "加载中":"待更新")
+                            .help(store.confirmationTrackingNotice ?? store.chatLoadError)
+                    } else {
+                        if active==0 && !store.backendReady {Text("未连接").help(store.backendLabel)}
+                        else {HeaderActivity(count:active,label:"进行中",detail:store.backendLabel)}
+                    }
+                }.frame(width:small ? 54:72,alignment:.leading)
+                QuotaHeader(snapshot:store.quota,active:active>0,expanded:store.expanded,
+                            error:store.quotaError,compact:width<790,sourceLabel:"Codex",narrow:small).equatable()
+                Spacer(minLength:0)
+                if layout.snapReady {Text("松手吸附").foregroundStyle(Color.green).layoutPriority(-1)}
+                else if showingGPT && store.questionCount>0 && width>=890 {Text("Codex 待确认 · \(store.questionCount)")}
+            }.font(.system(size:10)).foregroundStyle(secondaryInk).lineLimit(1)
+                .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
                 .overlay{IslandDragRegion(kind:.move,action:drag)}
             if !store.currentQuestions.isEmpty {
-                Button{preserveVoice();startLiveVoice(store.selected)}label:{Image(systemName:"waveform.circle")}.disabled(!store.backendReady || voice.finishing).help("与当前聊天实时语音对话").accessibilityLabel("开始当前聊天的实时语音对话").accessibilityIdentifier("island-current-live-voice")
-            }
+                Button{preserveVoice();startLiveVoice(store.selected)}label:{Image(systemName:"waveform.circle").frame(width:22,height:28)}.disabled(!store.backendReady || voice.finishing).help("与当前聊天实时语音对话").accessibilityLabel("开始当前聊天的实时语音对话").accessibilityIdentifier("island-current-live-voice")
+                    .opacity(showingGPT ? 0:1).allowsHitTesting(!showingGPT).accessibilityHidden(showingGPT)
             }
             if store.focusReadFailed {
                 Image(systemName:"bell.slash").font(.system(size:11)).foregroundStyle(secondaryInk)
@@ -355,17 +435,18 @@ struct IslandView:View {
                     .accessibilityLabel("无法读取勿扰状态，自动提醒已暂停")
                     .help("无法读取勿扰状态，自动提醒已暂停。请在 Codex 查看待处理事项。")
             }
-            let compactNotes=width<600
+            let compactNotes=width<700
             ReleaseNotesButton(expanded:store.expanded,compact:compactNotes)
                 .frame(width:compactNotes ? 26:65,height:28)
-            if !store.showingGPT {
             Button {
-                openWorkspace(.launcher)
+                if showingGPT {gpt.add()} else {openWorkspace(.launcher)}
             } label:{
-                Image(systemName:"rectangle.on.rectangle")
-                    .frame(width:28,height:28).contentShape(Rectangle()).background(workspaceTab==nil ? .clear:ChatAppearance.quietControl,in:RoundedRectangle(cornerRadius:5))
-            }.buttonStyle(IslandHoverStyle()).help("工作区（⌘T）").accessibilityLabel("工作区").accessibilityIdentifier("island-open-workspace")
-            }
+                Image(systemName:showingGPT ? "plus":"rectangle.on.rectangle")
+                    .frame(width:28,height:28).contentShape(Rectangle())
+                    .background(showingGPT || workspaceTab==nil ? .clear:ChatAppearance.quietControl,in:RoundedRectangle(cornerRadius:5))
+            }.buttonStyle(IslandHoverStyle()).help(showingGPT ? "新聊天（⌘T）":"工作区（⌘T）")
+                .accessibilityLabel(showingGPT ? "新聊天":"工作区")
+                .accessibilityIdentifier(showingGPT ? "island-new-gpt-chat":"island-open-workspace")
             Button(action:closeWindow) {
                 Image(systemName:"chevron.up").font(.system(size:12,weight:.medium)).frame(width:28,height:28)
             }.buttonStyle(IslandHoverStyle()).help("收起（Esc）").accessibilityLabel("收起灵动岛")
@@ -373,7 +454,7 @@ struct IslandView:View {
             Button{if let thread=voiceThreadID,!voice.transcript.isEmpty {store.appendVoiceDraft(voice.transcript,thread:thread)};cancelVoice();quit()} label:{
                 Image(systemName:"power").frame(width:26,height:28)
             }.buttonStyle(IslandHoverStyle()).foregroundStyle(secondaryInk).help("退出灵动岛").accessibilityLabel("退出灵动岛")
-        }.font(.system(size:11)).buttonStyle(.plain).padding(.horizontal,width < 560 ? 8:11).frame(height:34)
+        }.font(.system(size:11)).buttonStyle(.plain).padding(.horizontal,small ? 6:11).frame(height:34)
     }
     private func sidebar(narrow:Bool)->some View {
         VStack(alignment:.leading,spacing:5){

@@ -10,13 +10,24 @@ extension IslandStore {
     var compactFaceState:IslandFaceState {
         if questionCount>0 {return .waiting}
         if workingCount>0 || sending || creatingChat {return .working}
-        if loadingChats || !chatLoadError.isEmpty {return .loading}
+        if loadingChats || chatReadFailureVisible {return .loading}
         return .sleeping
     }
 }
 
 enum CompactSignal:Equatable {
     case pending(Int),running(Int),failed,offline,completed,loading,idle
+    var code:String {
+        switch self {
+        case .pending:return "pending"
+        case .running:return "running"
+        case .failed:return "failed"
+        case .offline:return "offline"
+        case .completed:return "completed"
+        case .loading:return "loading"
+        case .idle:return "idle"
+        }
+    }
     var label:String {
         switch self {
         case .pending(let count):return "待确认 · \(count)"
@@ -31,10 +42,19 @@ enum CompactSignal:Equatable {
 }
 
 extension IslandStore {
+    var compactFailureSources:[String] {
+        var sources:[String]=[]
+        if compactThreadFailures.values.contains(where:{$0.contains(.system)}) {sources.append("thread_system_error")}
+        if compactThreadFailures.values.contains(where:{$0.contains(.turn)}) {sources.append("turn_failed")}
+        if chatReadFailureVisible {sources.append("chat_read")}
+        if confirmationReceiptError {sources.append("confirmation_receipt")}
+        if confirmationTrackingError {sources.append("confirmation_tracking")}
+        return sources
+    }
     var compactSignal:CompactSignal {
         let count=questionCount
         if count>0 {return .pending(count)}
-        if !chatLoadError.isEmpty || !confirmationFailedThreads.isEmpty || confirmationTrackingNotice != nil {return .failed}
+        if chatReadFailureVisible || !compactThreadFailures.isEmpty || confirmationTrackingNotice != nil {return .failed}
         if loadingChats {return .loading}
         let running=workingCount
         if running>0 || sending || creatingChat {return .running(max(running,1))}
@@ -115,15 +135,24 @@ struct CompactIslandShape:Shape {
     }
 }
 
+final class PendingMenuState:ObservableObject {
+    @Published var paused=true
+}
+
 struct BadgeView:View {
+    @ObservedObject var pendingMenu=PendingMenuState()
     @ObservedObject var store:IslandStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var geometry:CompactIslandGeometry = .single
     var open:()->Void={}
     var voice:()->Void={}
+    var revealPending:()->Void={}
     var body:some View {
         let signal=store.compactSignal
-        let signalLabel=signal.label+(store.confirmationTrackingNotice.map{"，"+$0} ?? "") +
+        let failureLabel=[store.compactThreadFailures.isEmpty ? nil:"Codex 任务异常",
+                          store.chatReadFailureVisible ? "对话读取异常":nil].compactMap{$0}.joined(separator:"，")
+        let label=signal == .failed ? (failureLabel.isEmpty ? "确认记录异常":failureLabel):signal.label
+        let signalLabel=label+(store.confirmationTrackingNotice.map{"，"+$0} ?? "") +
             (!store.backendReady && signal != .offline ? "，Codex 发送未连接":"")
         let face=store.compactFaceState
         ZStack(alignment:.topLeading) {
@@ -137,7 +166,14 @@ struct BadgeView:View {
                             .frame(width:CompactIslandGeometry.controlWidth,height:geometry.controlHeight)
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("island-open-tasks")
-                        .accessibilityLabel("打开任务与聊天，"+signalLabel).help(signalLabel)
+                        .accessibilityLabel("打开任务与聊天，"+signalLabel)
+                        .help(store.confirmationQuestions.isEmpty ? signalLabel : signalLabel+(pendingMenu.paused ? "，重看待确认已暂停":"，右键重看待确认"))
+                        .contextMenu {
+                            if !store.confirmationQuestions.isEmpty {
+                                Button(pendingMenu.paused ? "重看待确认（已暂停）":"重看待确认",action:revealPending)
+                                    .disabled(pendingMenu.paused)
+                            }
+                        }
                     Spacer(minLength:0).allowsHitTesting(false)
                     Button(action:voice) {
                         Group {

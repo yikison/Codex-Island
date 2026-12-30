@@ -16,19 +16,30 @@ struct GPTProjectFilesTarget:Identifiable {
 }
 
 final class GPTTabs:ObservableObject {
-    @Published private(set) var list=GPTTabList(IslandGPTSession()) {didSet {workspaceChanged()}}
+    @Published private(set) var list=GPTTabList(IslandGPTSession()) {
+        didSet {
+            if let id=current.destination.projectID {lastConversation[id]=current.id}
+            if current.id != oldValue.current.id {
+                if !workspaceLoading {cancelNavigation()}
+                if !explicitHistoryScope {scopeHistory(to:current.destination)}
+            }
+            workspaceChanged()
+        }
+    }
+    private var lastConversation=[String:UUID]()
+    @Published var showOpen=true
     @Published var history=[GPTRecord]()
     @Published private(set) var owner:String?
     @Published var sidebar=true
     @Published var showHistory=false
     @Published var showParked=false
-    @Published var search=""
+
     @Published private(set) var projects=[GPTDestination]()
     @Published private(set) var recoveryCandidates=[GPTMirrorRecoveryCandidate]()
     @Published private(set) var localProjects=[GPTLocalProject]()
     @Published private(set) var localProjectError=""
-    @Published var historyProject:UUID?
-    @Published var historyMirror:String?
+    @Published private(set) var historyProject:UUID?
+    @Published private(set) var historyMirror:String?
     @Published var showArchivedProjects=false
     @Published var ruleEdit:GPTRuleEdit?
     @Published var filePanel:GPTProjectFilesTarget?
@@ -133,8 +144,10 @@ final class GPTTabs:ObservableObject {
             scan=UUID()
             if owner != nil {list=GPTTabList(IslandGPTSession())}
             projects=[];recoveryCandidates=[]
+            lastConversation.removeAll();showOpen=true
             history=[];parked=[];localProjects=[];localProjectError="";historyProject=nil;historyMirror=nil;owner=profile?.id
-            search="";showHistory=false;showParked=false;showArchivedProjects=false;ruleEdit=nil;filePanel=nil
+            showHistory=false;showParked=false;showArchivedProjects=false;ruleEdit=nil;filePanel=nil
+            cancelNavigation();historyReady=false;historyReadFailed=false
         }
         archive=profile.map{GPTHistory($0)}
         if changing,let archive {
@@ -159,15 +172,23 @@ final class GPTTabs:ObservableObject {
                 if self.mirrorRevision==mirrorRevision {
                     self.applyImportedProjects(projects)
                     self.recoveryCandidates=recovery
+                } else if self.projects==projects {
+                    self.recoveryCandidates=recovery
                 }
                 switch local {
                 case .success(let entries):self.applyLocalProjects(entries);self.localProjectError=""
                 case .failure:self.applyLocalProjects([]);self.localProjectError="本机项目读取失败。"
                 }
                 switch loaded {
-                case .success(let records):self.history=records
-                case .failure:self.history=[];self.current.hint="本机历史读取失败。"
+                case .success(let records):
+                    self.history=records
+                    self.historyReadFailed=false
+                case .failure:
+                    self.historyReadFailed=true
+                    self.current.hint="历史读取失败。"
                 }
+                self.historyReady=true
+                self.resumeProject()
             }
         }
     }
@@ -306,7 +327,7 @@ final class GPTTabs:ObservableObject {
         let needsExistingSnapshot=unreadableWorkspaces.contains(registration)
         // Compare the original IDs before a missing history can be assigned a fresh one.
         let liveScopes=Dictionary((list.pages+parked).map{($0.id,$0.destination)},uniquingKeysWith:{first,_ in first})
-        let placeholder=list.pages.count==1 && !current.hasDraft && current.record.turns.isEmpty ? current.id:nil
+        let placeholder=list.pages.count==1 && current.destination.projectID==nil && !current.shouldParkOnClose && current.record.turns.isEmpty ? current.id:nil
         Self.workspaceIO.async {
             let result=Result {() throws -> (open:[IslandGPTSession],parked:[IslandGPTSession],selected:UUID,recovered:Bool)? in
                 if let retained=self.failedWorkspaceWrites[archive.root.lastPathComponent] {
@@ -353,7 +374,7 @@ final class GPTTabs:ObservableObject {
                     self.workspaceIssue=""
                     if let saved {
                         let active=self.current.id
-                        let live=self.list.pages.filter{$0.id != placeholder || $0.hasDraft || self.restoringPages.contains(ObjectIdentifier($0))}
+                        let live=self.list.pages.filter{$0.id != placeholder || $0.shouldParkOnClose || self.restoringPages.contains(ObjectIdentifier($0))}
                         let liveIDs=Set(live.map(\.id))
                         // While reading, a live page may have moved between open and parked.
                         // Keep the loaded object even after a clear or a context-only edit.
@@ -373,6 +394,7 @@ final class GPTTabs:ObservableObject {
                         let openIDs=Set(list.pages.map(\.id))
                         self.parked+=saved.parked.filter{!openIDs.contains($0.id) && !parkedIDs.contains($0.id)}
                         self.updateMirrorDestinations()
+                        self.applyLocalProjects(self.localProjects)
                         if saved.recovered {self.workspaceIssue="已恢复本机草稿，保存仍失败。"}
                     }
                     self.restoringPages=[]
@@ -384,9 +406,14 @@ final class GPTTabs:ObservableObject {
                 }
                 self.workspaceLoading=false
                 if self.workspaceWritable {
-                    let requested=self.deferredHistoryID
-                    self.deferredHistoryID=nil
-                    if let requested,let item=self.history.first(where:{$0.id==requested}) {self.reopen(item)}
+                    self.resumeProject()
+                    if let requested=self.deferredHistoryID {
+                        let project=self.deferredHistoryProject
+                        self.cancelNavigation()
+                        if let item=self.history.first(where:{$0.id==requested && $0.project==project && $0.registration==self.owner}) {
+                            self.reopen(item)
+                        } else {self.current.hint="所选对话已不可用。"}
+                    }
                     self.workspaceChanged()
                 }
             }
@@ -394,19 +421,27 @@ final class GPTTabs:ObservableObject {
     }
     func reopen(_ item:GPTRecord) {
         guard let archive,item.registration==archive.root.lastPathComponent,
-              history.contains(where:{$0.id==item.id && $0.project==item.project}) else{return}
+              history.contains(where:{$0.registration==owner && $0.id==item.id && $0.project==item.project}) else{return}
+        cancelNavigation()
         if !workspaceWritable {
             // Opening from archived turns could replace an unrestored draft of the same ID.
+            deferredHistoryProject=item.project
             deferredHistoryID=item.id
             return
         }
-        guard let record=try? archive.read(item.id),record.project==item.project else {
-            history.removeAll{$0.id==item.id}
-            current.hint="本机历史读取失败。"
+        // Reuse the live editor and pending reply before consulting the archive.
+        if let page=list.pages.first(where:{$0.id==item.id}) ?? parked.first(where:{$0.id==item.id}) {
+            guard page.destination.projectID==item.project,page.record.project==item.project else {
+                current.hint="对话所属项目不一致。"
+                return
+            }
+            if list.pages.contains(where:{$0===page}) {select(page.id)} else {restore(page)}
             return
         }
-        if let page=parked.first(where:{$0.id==record.id}) {restore(page);return}
-        if list.pages.contains(where:{$0.id==record.id}) {list.select(record.id);return}
+        guard let record=try? archive.read(item.id),record.project==item.project,record.registration==owner else {
+            current.hint="历史读取失败。"
+            return
+        }
         let selected=record.project.map { id -> GPTDestination in
             if id.hasPrefix("local-"),let uuid=UUID(uuidString:String(id.dropFirst("local-".count))),let owner {
                 if let project=localProjects.first(where:{$0.id==uuid}),let local=self.destination(for:project) {return local}
@@ -414,6 +449,7 @@ final class GPTTabs:ObservableObject {
             }
             return projects.first{$0.projectID==id} ?? .project(id,"项目不可用")
         } ?? .chat
+        guard selected.projectID==record.project else {current.hint="对话所属项目不一致。";return}
         list.append(IslandGPTSession(destination:selected,existing:record))
     }
     @MainActor func editQuestion(_ turnID:UUID,from page:IslandGPTSession,store:IslandStore)async throws {
@@ -422,6 +458,8 @@ final class GPTTabs:ObservableObject {
               page.record.registration==owner,!workspaceLoading else {
             throw PlanError("当前本机对话的归属无法核对，请重新打开对话。")
         }
+        cancelNavigation()
+        let navigation=navigationID
         let sourceID=page.id,destination=page.destination,context=page.projectContext
         if case .managed(_,let registration,_)=destination,registration != owner {
             throw PlanError("当前项目的账号归属无法核对。")
@@ -445,7 +483,7 @@ final class GPTTabs:ObservableObject {
             if !record.turns.isEmpty {edited.record=try archive.read(record.id)}
             return edited
         }.value
-        guard self.owner==owner,current===page,store.showingGPT,store.expanded else {
+        guard navigationID==navigation,self.owner==owner,current===page,store.showingGPT,store.expanded else {
             if !branch.record.turns.isEmpty {Task.detached(priority:.utility){try? archive.remove(branch.id)}}
             return
         }
@@ -483,7 +521,7 @@ final class GPTTabs:ObservableObject {
     }
     private func applyImportedProjects(_ entries:[GPTDestination]) {
         projects=entries
-        if let id=historyMirror,!entries.contains(where:{$0.projectID==id}) {historyMirror=nil}
+
         updateMirrorDestinations()
     }
     @MainActor func recoverMirror(_ id:String,profile:PlanRegistration)throws {
@@ -500,12 +538,89 @@ final class GPTTabs:ObservableObject {
         recoveryCandidates=registry.recoveryCandidates(from:history)
         openImportedProject(project)
     }
+    private func scopeHistory(to destination:GPTDestination) {
+        let project:UUID?,mirror:String?
+        if case .managed(let id,let registration,_)=destination {
+            project=registration==owner ? id:nil
+            mirror=nil
+        } else {
+            project=nil
+            mirror=destination.projectID
+        }
+        if historyProject != project {historyProject=project}
+        if historyMirror != mirror {historyMirror=mirror}
+    }
+
+    func allHistory() {
+        cancelNavigation()
+        explicitHistoryScope=true
+        scopeHistory(to:.chat)
+    }
+
+    func browseArchived(_ project:GPTLocalProject) {
+        guard project.archived,let target=destination(for:project) else{return}
+        cancelNavigation()
+        explicitHistoryScope=true
+        scopeHistory(to:target)
+        showHistory=true
+    }
+
+    private var deferredHistoryProject:String?
+    private var navigationID=UUID()
+    private var explicitHistoryScope=false
+    private func cancelNavigation() {
+        navigationID=UUID()
+        explicitHistoryScope=false
+        if deferredHistoryID != nil {deferredHistoryID=nil}
+        deferredHistoryProject=nil
+        pendingProject=nil
+    }
+
+    private var pendingProject:(destination:GPTDestination,newChat:Bool)?
+    private var historyReady=false
+    private var historyReadFailed=false
+    private func resumeProject() {
+        guard workspaceWritable,!workspaceLoading,historyReady,let request=pendingProject else{return}
+        pendingProject=nil
+        enterProject(request.destination,newChat:request.newChat)
+    }
+
     func openImportedProject(_ destination:GPTDestination) {
-        guard let id=destination.projectID,projects.contains(destination) else{return}
-        historyProject=nil;historyMirror=id;search="";showHistory=true
-        if current.destination.projectID==id {return}
-        if let item=history.first(where:{$0.project==id}) {reopen(item)}
-        else if let page=list.pages.first(where:{$0.destination.projectID==id}) {select(page.id)}
+        guard projects.contains(destination) else{return}
+        enterProject(destination)
+    }
+
+    func enterProject(_ destination:GPTDestination,newChat:Bool=false) {
+        guard let owner,archive?.root.lastPathComponent==owner,let id=destination.projectID,
+              projects.contains(destination) || localProject(for:destination)?.archived==false else{return}
+        cancelNavigation()
+        if !workspaceWritable || workspaceLoading || !historyReady {
+            pendingProject=(destination,newChat)
+            return
+        }
+        scopeHistory(to:destination)
+        if !showHistory {showHistory=true}
+        if !showOpen {showOpen=true}
+        if !newChat,current.destination.projectID==id {return}
+        let open=list.pages.filter{$0.destination.projectID==id}
+        if newChat {
+            // A context-only edit belongs to its original tab too.
+            if let blank=open.first(where:{
+                $0.record.turns.isEmpty && !$0.shouldParkOnClose && $0.pendingText.isEmpty &&
+                $0.projectContext==GPTProjectRequestContext() && !restoringPages.contains(ObjectIdentifier($0))
+            }) {
+                select(blank.id)
+            } else {add(destination)}
+            return
+        }
+        let recent=lastConversation[id]
+        if let page=open.first(where:{$0.id==recent}) {select(page.id)}
+        else if let page=parked.first(where:{$0.id==recent && $0.destination.projectID==id}) {restore(page)}
+        else if let item=history.first(where:{$0.registration==owner && $0.id==recent && $0.project==id}) {reopen(item)}
+        else if let page=open.last {select(page.id)}
+        else if let page=parked.first(where:{$0.destination.projectID==id}) {restore(page)}
+        else if let item=history.first(where:{$0.registration==owner && $0.project==id}) {reopen(item)}
+        else if historyReadFailed {current.hint="历史读取失败，请稍后重试。"}
         else {add(destination)}
     }
     private func updateProjects(_ profile:PlanRegistration,change:(GPTLocalProjects)throws->GPTLocalProject)throws {
@@ -556,12 +671,20 @@ final class GPTTabs:ObservableObject {
         case .project:guard projects.contains(destination) else{return}
         case .chat:break
         }
+        cancelNavigation()
         list.append(IslandGPTSession(destination:destination))
     }
-    func select(_ id:UUID) {list.select(id)}
-    func step(_ delta:Int) {list.step(delta)}
+    func select(_ id:UUID) {
+        guard let page=list.pages.first(where:{$0.id==id}),page.record.project==page.destination.projectID else{return}
+        cancelNavigation()
+        if current===page {scopeHistory(to:page.destination)}
+        else {list.select(id)}
+    }
+    func step(_ delta:Int) {cancelNavigation();list.step(delta)}
     func restore(_ page:IslandGPTSession) {
-        guard let index=parked.firstIndex(where:{$0===page}) else{return}
+        guard let index=parked.firstIndex(where:{$0===page}),page.record.project==page.destination.projectID,
+              !list.pages.contains(where:{$0.id==page.id}) else{return}
+        cancelNavigation()
         parked.remove(at:index)
         list.append(page)
     }
@@ -631,7 +754,8 @@ final class GPTTabs:ObservableObject {
 
     @discardableResult func close(_ page:IslandGPTSession)->Bool {
         guard list.pages.contains(where:{$0===page}) else{return false}
-        if page.hasDraft || page.sending || page.unsaved || page.deliveryUncertain || !page.streaming.isEmpty ||
+        if current===page {cancelNavigation()}
+        if page.shouldParkOnClose ||
             restoringPages.contains(ObjectIdentifier(page)) {parked.insert(page,at:0)}
         let last=list.pages.count==1
         if last {add()}
@@ -685,7 +809,6 @@ struct IslandGPTPane:View {
                 catch {plan.report(PlanError.describe(error))}
             }
         } message:{_ in Text("将清除当前标签的草稿、图片和未归档回复。已归档的本机记录仍可在历史中查看或删除。")}
-
     }
 
     private func sidebar(narrow:Bool)->some View {
@@ -791,9 +914,9 @@ struct GPTSidebarList:View {
     var body:some View {
         VStack(alignment:.leading,spacing:2) {
             projectSection
-            VStack(alignment:.leading,spacing:2) {
-                section("打开的对话")
-                ForEach(tabs.list.pages) {page in
+            if !tabs.list.pages.isEmpty {
+                disclosure("打开的对话",expanded:$tabs.showOpen,identifier:"island-gpt-open")
+                ForEach(tabs.list.pages.filter{tabs.showOpen || $0.id==tabs.current.id}) {page in
                     GPTTabButton(page:page,selected:tabs.current.id==page.id,vertical:true,
                         select:{tabs.select(page.id)},close:{if tabs.close(page) {collapse()}}).id(page.id)
                 }
@@ -816,33 +939,28 @@ struct GPTSidebarList:View {
                     }
                 }
             }
-            disclosure("本机历史",expanded:$tabs.showHistory,identifier:"island-gpt-history")
+            disclosure("历史",expanded:$tabs.showHistory,identifier:"island-gpt-history")
             if tabs.showHistory {
                 let filter=tabs.localProjects.first{$0.id==tabs.historyProject}
                 let mirror=tabs.projects.first{$0.projectID==tabs.historyMirror}
-                let projectID=mirror?.projectID ?? filter.flatMap{tabs.destination(for:$0)?.projectID}
-                if let name=mirror?.title ?? filter?.name {
+                let projectID=tabs.historyProject.map{"local-"+$0.uuidString.lowercased()} ?? tabs.historyMirror
+                if projectID != nil {
+                    let name=mirror?.title ?? filter?.name ?? "项目不可用"
                     HStack(spacing:4) {
-                        Text(name).truncationMode(.tail).help(name)
+                        Text(name).lineLimit(1).truncationMode(.middle).help(name)
                         Spacer(minLength:0)
-                        Button("全部"){tabs.historyProject=nil;tabs.historyMirror=nil}
+                        Button("全部"){tabs.allHistory()}.fixedSize().foregroundStyle(Color.accentColor)
                             .accessibilityLabel("查看全部历史")
                     }.foregroundStyle(ChatAppearance.secondaryInk)
                 }
-                TextField("搜索本机对话",text:$tabs.search).textFieldStyle(.roundedBorder)
-                    .accessibilityIdentifier("island-gpt-history-search")
-                Text("仅显示此账号在灵动岛的本机对话。网页历史和记忆不会同步到这里。")
-                    .font(.system(size:10)).foregroundStyle(ChatAppearance.secondaryInk)
-                    .lineLimit(nil).fixedSize(horizontal:false,vertical:true)
-                    .accessibilityIdentifier("island-gpt-history-scope")
-                let query=tabs.search.trimmingCharacters(in:.whitespacesAndNewlines)
-                let records=tabs.history.filter{(projectID==nil || $0.project==projectID) && $0.matchesHistory(query)}
+                let records=tabs.history.filter{$0.registration==tabs.owner && (projectID==nil || $0.project==projectID)}
                 if records.isEmpty {
-                    Text(query.isEmpty ? "暂无对话":"无匹配对话").foregroundStyle(ChatAppearance.secondaryInk)
+                    Text("暂无对话").foregroundStyle(ChatAppearance.secondaryInk).padding(.horizontal,8)
                 }
                 LazyVStack(alignment:.leading,spacing:2) {
                     ForEach(records) {record in historyRow(record)}
                 }
+
             }
         }.onChange(of:tabs.owner){_,_ in edit=nil;actions=nil;titleEdit=nil;projectName="";recoveryID=nil;projectMessage=""}
     }
@@ -887,10 +1005,12 @@ struct GPTSidebarList:View {
             }
             ForEach(tabs.projects,id:\.projectID) { destination in
                 row(destination.title,"folder",
-                    tabs.current.destination.projectID==destination.projectID){tabs.openImportedProject(destination)}
+                    tabs.current.destination.projectID==destination.projectID){if profile != nil {tabs.openImportedProject(destination)}}
                     .help(destination.title+" · 打开本机项目和历史")
-                    .contextMenu {Button("新建项目对话"){tabs.add(destination)}}
+                    .contextMenu {Button("新建项目对话"){tabs.enterProject(destination,newChat:true)}}
+                    .disabled(profile==nil || tabs.workspaceLoading)
                     .accessibilityIdentifier("island-gpt-mirror-open")
+                if tabs.current.destination.projectID==destination.projectID {newProjectChat(destination)}
             }
             if profile != nil,!tabs.recoveryCandidates.isEmpty {
                 row("恢复本机项目","arrow.clockwise",false){beginEdit(.recover,name:"")}
@@ -899,12 +1019,14 @@ struct GPTSidebarList:View {
             ForEach(tabs.localProjects.filter{!$0.archived}) {project in
                 if let destination=tabs.destination(for:project) {
                     HStack(spacing:0) {
-                        row(project.name,"folder",tabs.current.destination.projectID==destination.projectID){tabs.add(destination)}
+                        row(project.name,"folder",tabs.current.destination.projectID==destination.projectID){tabs.enterProject(destination)}
+                            .disabled(profile==nil || tabs.workspaceLoading)
                             .help(project.name).accessibilityIdentifier("island-gpt-project-open-"+project.id.uuidString)
                         Button {actions=actions==project.id ? nil:project.id;edit=nil;projectMessage=""} label:{
                             Image(systemName:"ellipsis").frame(width:26,height:28)
                         }.accessibilityLabel("管理"+project.name).accessibilityIdentifier("island-gpt-project-actions-"+project.id.uuidString)
                     }
+                    if tabs.current.destination.projectID==destination.projectID {newProjectChat(destination)}
                     if actions==project.id {
                         HStack(spacing:6) {
                             Button("改名"){beginEdit(.rename(project.id),name:project.name)}
@@ -945,7 +1067,7 @@ struct GPTSidebarList:View {
                     ForEach(archived) {project in
                         HStack(spacing:0) {
                             row(project.name,"archivebox",tabs.historyProject==project.id) {
-                                tabs.historyMirror=nil;tabs.historyProject=project.id;tabs.search="";tabs.showHistory=true
+                                tabs.browseArchived(project)
                             }.help("查看 \(project.name) 的历史")
                                 .accessibilityIdentifier("island-gpt-project-history-"+project.id.uuidString)
                             Button {tabs.openProjectFiles(project)} label:{
@@ -962,6 +1084,17 @@ struct GPTSidebarList:View {
                 Text(status).font(.system(size:11)).foregroundStyle(ChatAppearance.secondaryInk).lineLimit(3)
             }
         }
+    }
+    private func newProjectChat(_ destination:GPTDestination)->some View {
+        VStack(alignment:.leading,spacing:1) {
+            row("新对话","square.and.pencil",false){tabs.enterProject(destination,newChat:true)}
+                .disabled(profile==nil || tabs.workspaceLoading)
+                .accessibilityLabel("在"+destination.title+"中新建对话")
+                .accessibilityIdentifier("island-gpt-project-new-chat")
+
+        }.padding(.leading,narrow ? 5:10)
+            .overlay(alignment:.leading){ChatAppearance.separator.frame(width:1).padding(.vertical,4)}
+            .padding(.leading,narrow ? 5:9)
     }
     private var recoveryCandidate:GPTMirrorRecoveryCandidate? {
         if tabs.recoveryCandidates.count==1 {return tabs.recoveryCandidates.first}
@@ -1032,12 +1165,13 @@ struct GPTSidebarList:View {
     private func row(_ title:String,_ icon:String,_ selected:Bool,action:@escaping()->Void)->some View {
         Button(action:action){
             HStack(spacing:8) {
-                Image(systemName:icon).frame(width:16).foregroundStyle(icon=="folder" ? Color.accentColor:ChatAppearance.secondaryInk)
-                Text(title)
+                Image(systemName:icon).frame(width:16).foregroundStyle(selected ? Color.accentColor:ChatAppearance.secondaryInk)
+                Text(title).fontWeight(selected ? .semibold:.regular).lineLimit(1).truncationMode(.middle)
             }.padding(.horizontal,8).frame(maxWidth:.infinity,minHeight:32,alignment:.leading)
-                .background(selected ? ChatAppearance.sidebarSelection:Color.clear,in:RoundedRectangle(cornerRadius:7))
                 .contentShape(Rectangle())
-        }
+        }.buttonStyle(IslandHoverStyle())
+            .background(selected ? ChatAppearance.sidebarSelection:Color.clear,in:RoundedRectangle(cornerRadius:7,style:.continuous))
+            .accessibilityAddTraits(selected ? .isSelected:[])
     }
 }
 
@@ -1189,23 +1323,29 @@ private struct GPTRuleEditor:View {
     }
 }
 
+private extension IslandGPTSession {
+    var shouldParkOnClose:Bool {hasDraft || sending || unsaved || deliveryUncertain || !streaming.isEmpty}
+}
+
 private struct GPTParkedButton:View {
     @ObservedObject var page:IslandGPTSession
     let restore:()->Void
     private var title:String {
+        if !page.record.turns.isEmpty {return page.record.title}
         let draft=page.draft.trimmingCharacters(in:.whitespacesAndNewlines)
         if !draft.isEmpty {return String(draft.prefix(36)).replacingOccurrences(of:"\n",with:" ")}
         if !page.images.isEmpty {return "图片草稿（\(page.images.count)）"}
-        return page.record.turns.isEmpty ? page.name:page.record.title
+        return page.name
     }
     var body:some View {
+        let displayTitle=title
         Button(action:restore) {
             HStack(spacing:7) {
-                Image(systemName:page.sending ? "ellipsis.bubble":"pencil").frame(width:16).foregroundStyle(ChatAppearance.secondaryInk)
-                Text(title)
+                Image(systemName:page.sending ? "ellipsis.bubble":"arrow.uturn.backward").frame(width:16).foregroundStyle(ChatAppearance.secondaryInk)
+                Text(displayTitle).lineLimit(1)
             }
-                .padding(.horizontal,6).frame(maxWidth:.infinity,minHeight:30,alignment:.leading).contentShape(Rectangle()).help(title)
-        }
+                .padding(.horizontal,6).frame(maxWidth:.infinity,minHeight:30,alignment:.leading).contentShape(Rectangle())
+        }.help("恢复 · "+page.name+" · "+displayTitle).accessibilityLabel("恢复"+page.name+" · "+displayTitle)
     }
 }
 
@@ -1213,47 +1353,54 @@ private struct GPTTabButton:View {
     @ObservedObject var page:IslandGPTSession
     var selected:Bool
     var vertical:Bool
+    var grouped=false
     let select:()->Void
     let close:()->Void
 
     private var title:String {
         if !page.record.turns.isEmpty {return page.record.title}
+        if page.sending && !page.pendingText.isEmpty {return String(page.pendingText.prefix(36))}
         let text=page.draft.trimmingCharacters(in:.whitespacesAndNewlines)
         if !text.isEmpty {return String(text.prefix(36)).replacingOccurrences(of:"\n",with:" ")}
         if !page.images.isEmpty {return "图片草稿"}
-        return page.name
+        return page.destination.projectID==nil ? page.name:"空白对话"
     }
+    private var willPark:Bool {page.shouldParkOnClose}
+    @State private var hovering=false
     private var symbol:String {
         if page.sending {return "ellipsis.bubble"}
-        if page.unsaved {return "exclamationmark.triangle"}
+        if page.unsaved || page.deliveryUncertain {return "exclamationmark.triangle"}
         if page.dictating {return "waveform"}
         if page.hasDraft {return "pencil"}
-        return page.destination.projectID == nil ? "bubble.left":"folder"
+        return "bubble.left"
     }
     var body:some View {
+        let displayTitle=title
         HStack(spacing:0) {
             Button(action:select) {
                 HStack(spacing:7) {
                     Image(systemName:symbol).frame(width:16)
                         .foregroundStyle(selected ? Color.accentColor:ChatAppearance.secondaryInk)
                     VStack(alignment:.leading,spacing:1) {
-                        if vertical && page.destination.projectID != nil && title != page.name {
+                        Text(displayTitle).font(.system(size:12,weight:selected ? .semibold:.regular)).lineLimit(1)
+                        if vertical && !grouped && page.destination.projectID != nil {
                             Text(page.name)
-                                .font(.system(size:10)).foregroundStyle(ChatAppearance.secondaryInk)
+                                .font(.system(size:10)).foregroundStyle(ChatAppearance.secondaryInk).lineLimit(1)
                         }
-                        Text(title).font(.system(size:12,weight:selected ? .medium:.regular)).lineLimit(1)
                     }.padding(.vertical,4)
                 }.padding(.leading,8).frame(maxWidth:vertical ? .infinity:154,minHeight:32,alignment:.leading)
                     .contentShape(Rectangle())
             }.buttonStyle(IslandHoverStyle()).accessibilityAddTraits(selected ? .isSelected:[])
-                .accessibilityLabel(page.destination.title+" · "+title)
+                .accessibilityLabel(page.destination.title+" · "+displayTitle)
                 .accessibilityValue(page.sending ? "回复中":page.hasDraft ? "有草稿":"")
-                .help(page.destination.title+" · "+title)
+                .help(page.destination.title+" · "+displayTitle)
             Button(action:close){
-                Image(systemName:"xmark").font(.system(size:9,weight:.medium)).frame(width:28,height:30)
+                Image(systemName:willPark ? "tray.and.arrow.down":"xmark").font(.system(size:11,weight:.medium)).frame(width:26,height:30)
                     .foregroundStyle(ChatAppearance.secondaryInk).contentShape(Rectangle())
-            }.buttonStyle(IslandHoverStyle()).accessibilityIdentifier(selected ? "island-gpt-close-current":"island-gpt-close-other").help("关闭标签（⌘W）").accessibilityLabel("关闭"+title)
-        }.background(selected ? Color.accentColor.opacity(0.12):Color.clear,in:RoundedRectangle(cornerRadius:8,style:.continuous))
+            }.buttonStyle(IslandHoverStyle()).accessibilityIdentifier(selected ? "island-gpt-close-current":"island-gpt-close-other").help((willPark ? "暂存对话":"关闭对话")+(selected ? "（⌘W）":""))
+                .accessibilityLabel((willPark ? "暂存":"关闭")+displayTitle)
+                .opacity(selected || hovering || !vertical ? 1:0.45)
+        }.onHover{hovering=$0}.background(selected ? ChatAppearance.sidebarSelection:Color.clear,in:RoundedRectangle(cornerRadius:8,style:.continuous))
     }
 }
 
@@ -1390,6 +1537,7 @@ private struct GPTNativePage:View {
             let tight=compact && (!page.images.isEmpty || !page.hint.isEmpty || historyNotice != nil || area.size.height<255)
             VStack(spacing:compact ? 6:12) {
                 if let account=plan.account,account.id==tabs.owner,!page.record.turns.isEmpty || page.sending || !page.streaming.isEmpty {
+                    if page.destination.projectID != nil && !projectReadOnly {projectTrail}
                     GPTTranscript(page:page,history:GPTHistory(account),store:store,
                         editQuestion:projectReadOnly || page.sending || page.unsaved || page.dictating || preparingEdit ? nil:{id in
                             guard !preparingEdit else{return}
@@ -1413,7 +1561,7 @@ private struct GPTNativePage:View {
                                 .font(.system(size:compact ? 17:22,weight:.semibold)).lineLimit(2)
                             if plan.account==nil {GPTLoginView()}
                             else if let localProject,!localProject.rules.isEmpty {
-                                Text("本机指令 \(localProject.rules.count) 字符")
+                                Text("已载入项目指令")
                                     .font(.system(size:compact ? 11:12)).foregroundStyle(ChatAppearance.secondaryInk)
                             } else if page.destination.projectID != nil && !managed {
                                 Text(projectStatus)
@@ -1485,8 +1633,27 @@ private struct GPTNativePage:View {
     }
 
     private func focusDraft() {
-        guard store.expanded,!store.choosingModel,!page.sending,!page.dictating else{return}
+        guard tabs.current===page,store.showingGPT,store.expanded,!store.choosingModel,!page.sending,!page.dictating else{return}
         requestFocus=true
+    }
+
+    private var projectTrail:some View {
+        HStack(spacing:7) {
+            Image(systemName:"folder")
+                .foregroundStyle(Color.accentColor)
+            Text(page.name)
+                .fontWeight(.semibold).truncationMode(.middle).help(page.name)
+            Image(systemName:"chevron.right").font(.system(size:9,weight:.semibold))
+                .foregroundStyle(ChatAppearance.tertiaryInk)
+            Text(page.record.turns.isEmpty ? "新对话":page.record.title)
+                .foregroundStyle(ChatAppearance.secondaryInk).help(page.record.turns.isEmpty ? "新对话":page.record.title)
+            Spacer(minLength:0)
+            Button {tabs.enterProject(page.destination,newChat:true)} label:{
+                Image(systemName:"square.and.pencil").font(.system(size:14)).frame(width:28,height:28)
+            }.buttonStyle(IslandHoverStyle()).help("在当前项目中新建对话")
+                .accessibilityLabel("在当前项目中新建对话")
+                .accessibilityIdentifier("island-gpt-current-project-new")
+        }.font(.system(size:12)).lineLimit(1).padding(.horizontal,2)
     }
 
     private var projectContextMenu:some View {

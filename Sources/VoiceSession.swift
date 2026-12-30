@@ -25,7 +25,7 @@ struct VoiceSession {
         return nil
     }
     mutating func end(_ message:String)->String? {
-        guard phase != .delivered,phase != .idle else{return nil}
+        guard phase == .starting || phase == .recording || phase == .finishing else{return nil}
         if phase == .finishing,!text.isEmpty {return deliver()}
         phase=text.isEmpty ? .failed:.ready
         status=message;return nil
@@ -40,6 +40,7 @@ struct VoiceSession {
         return value
     }
     static func merging(draft:String,transcript:String)->String {
+        guard !transcript.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return draft}
         guard !draft.isEmpty else{return transcript}
         return draft+(draft.last?.isWhitespace==true ? "":" ")+transcript
     }

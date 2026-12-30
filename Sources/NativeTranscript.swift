@@ -324,7 +324,12 @@ struct NativeTranscript:NSViewRepresentable {
                                    viewportOffset:position.y-oldY,rowOffset:oldY-table.rect(ofRow:visibleRow).minY)
                 }
             }
+            // Streaming usually keeps the same unique keys. Replace only measured
+            // entries then. Rebuild on key changes to drop obsolete messages.
+            let reuseLayouts = !switched && layouts.count==next.lines.count &&
+                old?.lines.elementsEqual(next.lines,by:{$0.id==$1.id}) == true
             var changed=IndexSet(),heights=IndexSet(),newLayouts=[String:CachedLayout]()
+            if !reuseLayouts {newLayouts.reserveCapacity(next.lines.count)}
             var newRows=[Row]()
             newRows.reserveCapacity(next.lines.count+2)
             func append(_ id:String,_ content:Content,_ height:CGFloat,redraw:Bool){
@@ -351,7 +356,8 @@ struct NativeTranscript:NSViewRepresentable {
                     let layout=TranscriptMessageLayout(line:line,pending:item,rowWidth:next.rowWidth,imageSize:{self.imageSizes[$0] ?? CGSize(width:120,height:80)})
                     entry=CachedLayout(line:line,pending:item,layout:layout)
                 }
-                newLayouts[line.id]=entry
+                if !reuseLayouts {newLayouts[line.id]=entry}
+                else if measure {layouts[line.id]=entry}
                 let editsChanged=old?.editableQuestions.contains(line.id) != next.editableQuestions.contains(line.id)
                 append(line.id,.message(index,entry.layout),entry.layout.height,
                        redraw:widthChanged || measure || editsChanged || line.imagePaths.contains(where:refreshed.contains))
@@ -363,7 +369,8 @@ struct NativeTranscript:NSViewRepresentable {
             let structureChanged=switched || !newRows.elementsEqual(oldRows,by:{$0.id==$1.id})
             guard structureChanged || !changed.isEmpty || !heights.isEmpty || pageChanged else{return}
             updating=true;defer{updating=false}
-            rows=newRows;layouts=newLayouts
+            rows=newRows
+            if !reuseLayouts {layouts=newLayouts}
             let addedAtEnd = !switched && newRows.count>oldRows.count && oldRows.count>0 &&
                 zip(oldRows.dropLast(),newRows).allSatisfy{$0.id==$1.id}
             if structureChanged && !addedAtEnd {
@@ -579,7 +586,8 @@ private final class NativeMessageCell:NSTableCellView {
         }
         if text.selectionGroup !== selection {text.selectionGroup?.clear();text.selectionGroup=selection}
         selection.register(text,conversationID:conversationID,index:index)
-        text.apply(SelectableMessageText.layout(layout.displayText,markdown:!user))
+        let textLayout=SelectableMessageText.layout(layout.displayText,markdown:!user)
+        text.apply(textLayout)
         text.isHidden=layout.displayText.isEmpty
         images?.removeFromSuperview();images=nil;status?.removeFromSuperview();status=nil
         var y=MessageBubble.padding
@@ -589,14 +597,15 @@ private final class NativeMessageCell:NSTableCellView {
             scroll.hasVerticalScroller=false;scroll.hasHorizontalScroller=false;scroll.scrollerStyle = .overlay
             scroll.verticalScrollElasticity = .none;scroll.horizontalScrollElasticity = .allowed
             scroll.setAccessibilityIdentifier("island-message-images")
-            let height=paths.map{MessageImages.size($0).height}.max() ?? 80
-            var x:CGFloat=0
+            var x:CGFloat=0,height:CGFloat=0
             for (index,path) in paths.enumerated(){
-                let size=MessageImages.size(path),button=NSButton()
+                let image=ImageAttachment.thumbnail(path)
+                let size=MessageImages.thumbnailSize(image),button=NSButton()
+                height=max(height,size.height)
                 button.frame=NSRect(x:x,y:0,width:size.width,height:size.height)
                 button.isBordered=false;button.focusRingType = .none;button.setButtonType(.momentaryChange)
                 button.imageScaling = .scaleProportionallyUpOrDown
-                if let image=ImageAttachment.thumbnail(path) {button.image=image;button.imagePosition = .imageOnly}
+                if let image {button.image=image;button.imagePosition = .imageOnly}
                 else {button.image=NSImage(systemSymbolName:"photo",accessibilityDescription:nil);button.title=ImageThumbnailStore.shared.isLoading(path) ? "正在加载图片":"图片暂不可用";button.font = .systemFont(ofSize:10);button.contentTintColor=user ? .white:.secondaryLabelColor;button.imagePosition = .imageAbove}
                 button.wantsLayer=true;button.layer?.cornerRadius=8;button.layer?.masksToBounds=true
                 button.target=self;button.action=#selector(openImage(_:));button.tag=index
@@ -609,7 +618,7 @@ private final class NativeMessageCell:NSTableCellView {
             if !layout.displayText.isEmpty {y += 7}
         }
         if !layout.displayText.isEmpty {
-            let size=SelectableMessageText.layout(layout.displayText,markdown:!user).size(width:layout.contentWidth)
+            let size=textLayout.size(width:layout.contentWidth)
             text.frame=NSRect(x:MessageBubble.padding,y:y,width:layout.contentWidth,height:size.height);y += size.height
         }
         if let pending=pending {

@@ -138,15 +138,17 @@ enum SharedQuotaExport {
     }
 }
 
-struct QuotaHeader:View {
+struct QuotaHeader:View,Equatable {
     var snapshot:IslandQuotaSnapshot?
     var active:Bool
     var expanded:Bool
     var error:String = ""
     var compact=false
     var sourceLabel:String?=nil
+    var narrow=false
     private func remainingLabel(_ remaining:Int?)->String {
         let prefix=sourceLabel.map{$0+" "} ?? ""
+        if narrow {return prefix+(remaining.map{"余 \($0)%"} ?? (error.isEmpty ? "待更新":"失败"))}
         guard let remaining else{return prefix+(error.isEmpty ? "额度待更新":"额度读取失败")}
         let scope=sourceLabel == nil ? "":"额度 · "
         return prefix+scope+"剩余 \(remaining)%"
@@ -156,22 +158,29 @@ struct QuotaHeader:View {
         return prefix+(snapshot?.help(at:date) ?? (error.isEmpty ? "等待后台额度数据；不会估算剩余额度":error))
     }
     var body:some View {
-        TimelineView(.periodic(from:.now,by:30)){context in
-            let remaining=snapshot?.remaining(at:context.date)
-            let color=remaining.map{$0<=10 ? Color.red:$0<=25 ? Color.orange:Color(red:0.12,green:0.66,blue:0.36)} ?? Color.gray
-            HStack(spacing:6){
-                QuotaRing(remaining:remaining,timeFraction:remaining == nil ? nil:snapshot?.current?.timeFraction(at:context.date),color:color,active:active,expanded:expanded)
-                    .frame(width:22,height:22)
-                Text(remainingLabel(remaining)).foregroundStyle(remaining==nil ? Color.gray:color)
-                    .accessibilityIdentifier("island-quota-remaining")
-                if !compact,remaining != nil,snapshot?.current?.resetsAt != nil {
-                    Text(IslandQuotaSnapshot.resetText(snapshot?.current)).foregroundStyle(ChatAppearance.secondaryInk)
-                        .accessibilityIdentifier("island-quota-reset")
-                }
-            }.font(.system(size:10)).monospacedDigit().lineLimit(1).fixedSize()
-                .help(details(at:context.date))
-                .padding(.leading,3)
+        if expanded && snapshot != nil {
+            TimelineView(.periodic(from:.now,by:30)){context in
+                content(at:context.date)
+            }
+        } else {
+            content(at:.now)
         }
+    }
+    private func content(at date:Date)->some View {
+        let remaining=snapshot?.remaining(at:date)
+        let color=remaining.map{$0<=10 ? Color.red:$0<=25 ? Color.orange:Color(red:0.12,green:0.66,blue:0.36)} ?? Color.gray
+        return HStack(spacing:narrow ? 3:6){
+            QuotaRing(remaining:remaining,timeFraction:remaining == nil ? nil:snapshot?.current?.timeFraction(at:date),color:color,active:active,expanded:expanded)
+                .frame(width:22,height:22)
+            Text(remainingLabel(remaining)).foregroundStyle(remaining==nil ? Color.gray:color)
+                .accessibilityIdentifier("island-quota-remaining")
+            if !compact,remaining != nil,snapshot?.current?.resetsAt != nil {
+                Text(IslandQuotaSnapshot.resetText(snapshot?.current)).foregroundStyle(ChatAppearance.secondaryInk)
+                    .accessibilityIdentifier("island-quota-reset")
+            }
+        }.font(.system(size:10)).monospacedDigit().lineLimit(1).fixedSize()
+            .help(details(at:date))
+            .padding(.leading,narrow ? 0:3)
     }
 }
 struct QuotaRing:View {

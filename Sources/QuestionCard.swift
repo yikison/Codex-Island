@@ -112,6 +112,14 @@ private struct QuestionFoldControl:NSViewRepresentable {
     }
 }
 
+// Owned by one request, never serialized (including secure fields).
+final class QuestionCardDraft:ObservableObject {
+    @Published var folded=false
+    @Published var selected:String?
+    @Published var answer=""
+    @Published var formInputs:[String:String]=[:]
+}
+
 struct QuestionCard:View {
     var question:IslandQuestion
     var enabled:Bool
@@ -127,25 +135,21 @@ struct QuestionCard:View {
     var sourceTitle:String?
     var sourceDetail:String?
     @Environment(\.colorScheme) private var colorScheme
-    // The host belongs to one pending request. Folding changes no delivery or receipt state.
-    @State private var folded=false
-    private var isFolded:Bool {folded && canFold}
+    @ObservedObject var draft=QuestionCardDraft()
+    private var isFolded:Bool {draft.folded && canFold}
     private var canFold:Bool {
         sourceTitle != nil && question.requestID==nil && question.answerKey?.isEmpty==false &&
         question.id==AsyncQuestionLog.scopedID(question.wireID,thread:question.threadID) &&
         question.allowsText && !question.readOnly && !question.secret && question.form==nil && !busy && error.isEmpty && enabled
     }
-    @State private var selected:String?
-    @State private var answer=""
     @State private var editorHeight:CGFloat=24
-    @State private var formInputs:[String:String]=[:]
     private var busyHelp:String? {
         guard busy else{return nil}
         return error.isEmpty ? "正在核对回答，请勿重复提交":error
     }
     private func send(){
-        guard enabled,!busy,!question.readOnly,!answer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
-        submit(answer)
+        guard enabled,!busy,!question.readOnly,!draft.answer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
+        submit(draft.answer)
     }
     var body:some View {
         VStack(alignment:.leading,spacing:10){
@@ -165,9 +169,19 @@ struct QuestionCard:View {
                             Text(sourceDetail).font(.system(size:10)).foregroundStyle(ChatAppearance.secondaryInk).lineLimit(1)
                         }
                     }
+                    Spacer(minLength:0)
                     if canFold {
-                        Spacer(minLength:0)
-                        QuestionFoldControl(folded:folded){folded.toggle()}.frame(width:56,height:28)
+                        QuestionFoldControl(folded:draft.folded){draft.folded.toggle()}.frame(width:56,height:28)
+                    }
+                    if let dismiss {
+                        Button(action:dismiss) {
+                            Image(systemName:"xmark").font(.system(size:11,weight:.semibold))
+                                .foregroundStyle(ChatAppearance.secondaryInk)
+                                .frame(width:26,height:26)
+                                .background(ChatAppearance.quietControl,in:Circle())
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel("收起此问题")
+                            .help("收起此问题，保留草稿")
                     }
                 }
             } else {
@@ -214,17 +228,17 @@ struct QuestionCard:View {
                 if !question.readOnly && question.allowsText {
                     HStack(alignment:.bottom,spacing:8){
                         Group {
-                            if question.secret {SecureField("输入回答",text:$answer).textFieldStyle(.plain).onSubmit(send).disabled(busy)}
+                            if question.secret {SecureField("输入回答",text:$draft.answer).textFieldStyle(.plain).onSubmit(send).disabled(busy)}
                             else {
-                                MessageEditor(text:$answer,height:$editorHeight,focusRequested:false,onSend:send,onImages:{_ in false},maximumVisibleHeight:72,placeholder:question.options.isEmpty ? "输入回复…":"或输入其他回复…",inputIdentifier:"island-answer-input",inputLabel:"问题回复，回车发送，Shift回车换行",enabled:!busy,onTextSend:{text in
+                                MessageEditor(text:$draft.answer,height:$editorHeight,focusRequested:false,onSend:send,onImages:{_ in false},maximumVisibleHeight:72,placeholder:question.options.isEmpty ? "输入回复…":"或输入其他回复…",inputIdentifier:"island-answer-input",inputLabel:"问题回复，回车发送，Shift回车换行",enabled:!busy,onTextSend:{text in
                                     guard enabled,!busy,!question.readOnly,!text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else{return}
                                     submit(text)
                                 })
                                     .frame(height:min(72,editorHeight))
                             }
                         }.padding(8).background(ChatAppearance.quietControl).clipShape(RoundedRectangle(cornerRadius:10))
-                        QuestionSendControl(busyHelp:busyHelp,enabled:enabled && !busy && !answer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,send:send)
-                            .disabled(!enabled || busy || answer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                        QuestionSendControl(busyHelp:busyHelp,enabled:enabled && !busy && !draft.answer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,send:send)
+                            .disabled(!enabled || busy || draft.answer.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                             .frame(width:62,height:32).padding(.bottom,4)
                     }
                 }
@@ -237,7 +251,7 @@ struct QuestionCard:View {
                 }
             }
         }
-        .onChange(of:canFold){_,value in if !value {folded=false}}
+        .onChange(of:canFold){_,value in if !value {draft.folded=false}}
         .padding(.horizontal,14).padding(.vertical,isFolded ? 8:14)
         .foregroundStyle(ChatAppearance.ink).background(ChatAppearance.canvas).clipShape(RoundedRectangle(cornerRadius:16))
         .overlay(RoundedRectangle(cornerRadius:16).stroke(ChatAppearance.cardBorder,lineWidth:0.8).allowsHitTesting(false))
@@ -250,9 +264,9 @@ struct QuestionCard:View {
                     }
                     if question.form==nil {
                     ForEach(Array(question.options.enumerated()),id:\.offset){index,option in
-                        QuestionOptionControl(index:index,title:option,selected:selected==option,enabled:enabled && !busy && !question.readOnly,busyHelp:busyHelp) {
+                        QuestionOptionControl(index:index,title:option,selected:draft.selected==option,enabled:enabled && !busy && !question.readOnly,busyHelp:busyHelp) {
                             guard enabled,!busy,!question.readOnly else{return}
-                            selected=option;submit(option)
+                            draft.selected=option;submit(option)
                         }.disabled(!enabled || busy || question.readOnly).frame(maxWidth:.infinity)
                             .frame(height:max(19,QuestionCardGeometry.textHeight(option,width:contentWidth-58,size:12))+14)
                     }
@@ -265,13 +279,13 @@ struct QuestionCard:View {
             ForEach(question.options,id:\.self){option in
                 Button(option){submit(option)}.disabled(!enabled || busy)
             }
-            Button("提交表单"){submitForm(formInputs)}
+            Button("提交表单"){submitForm(draft.formInputs)}
                 .buttonStyle(.borderedProminent)
-                .disabled(!enabled || busy || form.content(from:formInputs)==nil)
+                .disabled(!enabled || busy || form.content(from:draft.formInputs)==nil)
         }.controlSize(.small)
     }
     private func formField(_ field:McpApprovalForm.Field)->some View {
-        let value=Binding(get:{formInputs[field.id] ?? ""},set:{formInputs[field.id]=$0})
+        let value=Binding(get:{draft.formInputs[field.id] ?? ""},set:{draft.formInputs[field.id]=$0})
         return VStack(alignment:.leading,spacing:4) {
             let label=field.title+(field.required ? "（必填）":"")
             Text(label).font(.system(size:11,weight:.medium))

@@ -40,9 +40,9 @@ struct CompletionToastView:View {
     let notice:TaskCompletionNotice
     var open:()->Void
     var dismiss:()->Void
-    @GestureState private var dragOffset:CGFloat=0
+    @GestureState private var dragOffset:CGSize = .zero
     var body:some View {
-        Button(action:open) {
+        HStack(spacing:4) {
             HStack(alignment:.center,spacing:10) {
                 Image(systemName:"checkmark.circle.fill")
                     .font(.system(size:20,weight:.regular)).foregroundStyle(Color(red:0.13,green:0.65,blue:0.36))
@@ -52,21 +52,37 @@ struct CompletionToastView:View {
                     Text(notice.title).font(.system(size:12.5,weight:.semibold)).foregroundStyle(ChatAppearance.ink)
                         .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal:false,vertical:true)
                 }.frame(maxWidth:.infinity,alignment:.leading)
-            }.padding(.horizontal,13).padding(.vertical,6)
-                .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.leading)
-                .background(ChatAppearance.canvas)
-                .clipShape(RoundedRectangle(cornerRadius:16,style:.continuous))
-                .overlay(RoundedRectangle(cornerRadius:16,style:.continuous).stroke(ChatAppearance.cardBorder,lineWidth:0.6))
-                .contentShape(RoundedRectangle(cornerRadius:16,style:.continuous))
-        }.buttonStyle(.plain)
-            .accessibilityLabel("任务已完成：\(notice.title)。点击查看对话")
-            .accessibilityAction(named:Text("收起提醒"),dismiss)
-            .offset(y:dragOffset)
-            .simultaneousGesture(DragGesture(minimumDistance:8)
-                .updating($dragOffset) {value,offset,_ in offset=min(0,value.translation.height)}
+            }
+            .frame(maxHeight:.infinity)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance:8,coordinateSpace:.global)
+                .updating($dragOffset) {value,offset,_ in
+                    let d=value.translation
+                    offset=abs(d.width)>abs(d.height) ? CGSize(width:d.width,height:0):CGSize(width:0,height:min(0,d.height))
+                }
                 .onEnded {value in
-                    if value.translation.height < -18 && abs(value.translation.width)<abs(value.translation.height) {dismiss()}
-                })
+                    let d=value.translation
+                    let sideways=abs(d.width)>abs(d.height)
+                    if (sideways ? abs(d.width) : -d.height)>18 {dismiss()}
+                }
+                .exclusively(before:TapGesture().onEnded {open()}))
+            .accessibilityElement(children:.ignore)
+            .accessibilityLabel("任务已完成：\(notice.title)。点击查看对话")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction {open()}
+            .accessibilityAction(named:Text("收起提醒"),dismiss)
+            Button(action:dismiss) {
+                Image(systemName:"xmark").font(.system(size:11,weight:.semibold))
+                    .foregroundStyle(ChatAppearance.secondaryInk)
+                    .frame(width:28,height:28).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityLabel("收起提醒")
+        }
+        .padding(.leading,13).padding(.trailing,7).padding(.vertical,6)
+        .frame(maxWidth:.infinity,maxHeight:.infinity)
+        .background(ChatAppearance.canvas)
+        .clipShape(RoundedRectangle(cornerRadius:16,style:.continuous))
+        .overlay(RoundedRectangle(cornerRadius:16,style:.continuous).stroke(ChatAppearance.cardBorder,lineWidth:0.6).allowsHitTesting(false))
+        .offset(dragOffset)
     }
 }
 
@@ -82,20 +98,51 @@ final class CompletionToastPanel:NSPanel {
     private var upwardDistance:CGFloat=0
     override var canBecomeKey:Bool {false}
     override var canBecomeMain:Bool {false}
-    func consumeScroll(delta:CGFloat,inverted:Bool,phase:NSEvent.Phase,momentum:NSEvent.Phase)->Bool {
-        if phase.contains(.began) || phase.contains(.ended) || phase.contains(.cancelled) {upwardDistance=0}
-        guard momentum.isEmpty else{return false}
-        upwardDistance=max(0,upwardDistance+(inverted ? -delta:delta))
-        guard upwardDistance>=22 else{return false}
-        upwardDistance=0
+    private var horizontalDistance:CGFloat=0
+    private var tracking=false
+    private var pressOrigin:NSPoint?
+    private var dragged=false
+    private var suppressUntil:TimeInterval=0
+    var suppressOpen:Bool {ProcessInfo.processInfo.systemUptime<suppressUntil || (pressOrigin != nil && dragged)}
+    var onSwipeIntent:(()->Void)?
+    func consumeScroll(delta:CGFloat,inverted:Bool,phase:NSEvent.Phase,momentum:NSEvent.Phase,horizontal:CGFloat=0)->Bool {
+        // A replacement card must never inherit the tail of another card's gesture.
+        guard momentum.isEmpty,!phase.contains(.cancelled) else{tracking=false;return false}
+        if phase.contains(.began) {
+            tracking=true
+            upwardDistance=0
+            horizontalDistance=0
+        }
+        guard tracking else{return false}
+        if phase.contains(.ended) {tracking=false}
+        horizontalDistance+=horizontal
+        upwardDistance+=inverted ? -delta:delta
+        let sideways=abs(horizontalDistance)>abs(upwardDistance)
+        let distance=sideways ? abs(horizontalDistance):upwardDistance
+        if distance>=8 {dragged=true;onSwipeIntent?()}
+        guard distance>=22 else{return false}
+        tracking=false
         swipeUp?()
         return true
     }
     override func sendEvent(_ event:NSEvent) {
+        // A drag can reverse to its origin before mouseUp, or a trackpad
+        // scroll can occur during a press. Neither is a click.
+        if event.type == .leftMouseDown {
+            pressOrigin=event.locationInWindow
+            dragged=false
+            suppressUntil=0
+        } else if let start=pressOrigin,event.type == .leftMouseDragged || event.type == .leftMouseUp {
+            let point=event.locationInWindow
+            if hypot(point.x-start.x,point.y-start.y)>=8 {dragged=true}
+            if event.type == .leftMouseUp {
+                if dragged {suppressUntil=ProcessInfo.processInfo.systemUptime+0.25}
+                pressOrigin=nil
+            }
+        }
         if event.type == .scrollWheel,event.hasPreciseScrollingDeltas,
-           abs(event.scrollingDeltaY)>abs(event.scrollingDeltaX),
            consumeScroll(delta:event.scrollingDeltaY,inverted:event.isDirectionInvertedFromDevice,
-                         phase:event.phase,momentum:event.momentumPhase) {return}
+                         phase:event.phase,momentum:event.momentumPhase,horizontal:event.scrollingDeltaX) {return}
         super.sendEvent(event)
     }
 }
@@ -114,17 +161,20 @@ final class CompletionToastController {
     private var closing=[Card]()
     private let ordersWindows:Bool
     var beforePresent:(()->Void)?
+    private var ignoreClickUntil:TimeInterval=0
     private var resumeAfter = -Double.infinity
     var silenced=false {
         didSet {
             if silenced {
                 pending.removeAll()
-                for card in visible+closing {
+                let cards=visible+closing
+                visible.removeAll();closing.removeAll()
+                for card in cards {
+                    card.panel.ignoresMouseEvents=true
                     card.expiry?.cancel()
                     card.transition.cancel()
                     card.panel.orderOut(nil)
                 }
-                visible.removeAll();closing.removeAll()
             } else if oldValue {
                 resumeAfter=Date().timeIntervalSince1970
             }
@@ -151,7 +201,10 @@ final class CompletionToastController {
         self.area=area;self.centerX=centerX;self.canPresent=canPresent;self.open=open
     }
     func enqueue(_ notices:[TaskCompletionNotice]) {
-        guard !silenced else{return}
+        guard !silenced else{
+            accepted.formUnion(notices.map(\.id))
+            return
+        }
         for notice in notices where notice.finishedAt>resumeAfter && accepted.insert(notice.id).inserted {pending.append(notice)}
         presentNextIfPossible()
     }
@@ -159,28 +212,39 @@ final class CompletionToastController {
         guard !silenced,!pending.isEmpty else{return}
         let bounds=area()
         let rect=CompletionGeometry.destination(size:Self.toastSize,area:bounds,centerX:centerX())
-        guard canPresent(),bounds.width>=rect.width,rect.minY>=bounds.minY else{return}
+        guard canPresent(),!silenced,bounds.width>=rect.width,rect.minY>=bounds.minY else{return}
         let capacity=rect.minY-Self.toastSize.height-Self.spacing>=bounds.minY ? 2:1
         guard visible.count<capacity else{return}
-        beforePresent?()
         while !silenced,visible.count<capacity,!pending.isEmpty {
             let notice=pending.removeFirst(),card=Card(notice),id=notice.id
             let dismiss:()->Void={ [weak self] in self?.dismiss(id,upward:true) }
             card.panel.swipeUp=dismiss
-            let host=HoverHost(rootView:CompletionToastView(notice:notice,open:{[weak self] in
-                self?.dismiss(id);self?.open(notice)
+            card.panel.onSwipeIntent={ [weak self] in
+                // The next card may move under the same fingers.
+                self?.ignoreClickUntil=ProcessInfo.processInfo.systemUptime+0.25
+            }
+            let host=HoverHost(rootView:CompletionToastView(notice:notice,open:{[weak self,weak card] in
+                guard let self,let card,!self.silenced,self.owns(card.panel),
+                      !card.panel.suppressOpen,ProcessInfo.processInfo.systemUptime>=self.ignoreClickUntil else{return}
+                self.beforePresent?()
+                guard !self.silenced,self.owns(card.panel) else{return}
+                self.dismiss(id)
+                if !self.silenced {self.open(notice)}
             },dismiss:dismiss))
             host.sizingOptions=[]
             card.panel.contentView=host
             card.panel.setFrame(frame(for:visible.count),display:false)
+            // Refresh Focus for each card after host layout, including queued replacements.
+            beforePresent?()
+            guard !silenced,notice.finishedAt>resumeAfter else{continue}
             visible.append(card)
             card.transition.fade(window:card.panel,opening:true,reducedMotion:NSWorkspace.shared.accessibilityDisplayShouldReduceMotion) { [weak self,weak card] in
-                guard let card else{return}
+                guard let self,let card,!self.silenced,self.owns(card.panel) else{return}
                 let work=DispatchWorkItem{[weak self] in self?.dismiss(id)}
                 card.expiry=work
                 DispatchQueue.main.asyncAfter(deadline:.now()+Self.dwell,execute:work)
             }
-            if ordersWindows {card.panel.orderFrontRegardless()}
+            if ordersWindows,!silenced,owns(card.panel) {card.panel.orderFrontRegardless()}
         }
     }
     func owns(_ window:NSWindow)->Bool {visible.contains{$0.panel === window}}

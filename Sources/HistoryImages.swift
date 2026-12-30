@@ -15,11 +15,17 @@ enum HistoryImages {
         // Never fetch remote images or forward private conversation attachments.
         guard address.hasPrefix("data:image/"),address.utf8.count<=28*1024*1024,
               let comma=address.firstIndex(of:","),address[..<comma].hasSuffix(";base64") else{return nil}
-        let key=SHA256.hash(data:Data(address.utf8)).map{String(format:"%02x",$0)}.joined()
+        // Hash the same complete URL without copying contiguous UTF-8 on cache hits.
+        let digest=address.utf8.withContiguousStorageIfAvailable { buffer in
+            var hash=SHA256()
+            hash.update(bufferPointer:UnsafeRawBufferPointer(buffer))
+            return hash.finalize()
+        } ?? SHA256.hash(data:Data(address.utf8))
+        let key=digest.map{String(format:"%02x",$0)}.joined()
         let url=root.appendingPathComponent(key+".image")
         if FileManager.default.fileExists(atPath:url.path) {return url.path}
         guard let bytes=Data(base64Encoded:String(address[address.index(after:comma)...])),bytes.count<=20*1024*1024,
-              let source=CGImageSourceCreateWithData(bytes as CFData,nil),CGImageSourceGetCount(source)>0,
+              let source=CGImageSourceCreateWithData(bytes as CFData,[kCGImageSourceShouldCache:false] as CFDictionary),CGImageSourceGetCount(source)>0,
               let props=CGImageSourceCopyPropertiesAtIndex(source,0,nil) as? [CFString:Any],
               let width=props[kCGImagePropertyPixelWidth] as? Int,let height=props[kCGImagePropertyPixelHeight] as? Int,
               width>0,height>0,Double(width)*Double(height)<=80_000_000 else{return nil}

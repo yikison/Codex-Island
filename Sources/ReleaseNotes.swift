@@ -41,6 +41,7 @@ struct IslandReleaseNotes {
 // deliberately leaves the existing editor (or terminal) as first responder.
 struct ReleaseNotesButton: NSViewRepresentable {
     static let identifier = NSUserInterfaceItemIdentifier("island-release-notes")
+    @ObservedObject var updater = AppUpdater.shared
     var expanded: Bool
     var compact: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -51,18 +52,20 @@ struct ReleaseNotesButton: NSViewRepresentable {
         let button = NSButton(title: "", target: context.coordinator, action: #selector(Presenter.toggle(_:)))
         button.identifier = Self.identifier
         button.setAccessibilityIdentifier(Self.identifier.rawValue)
-        button.setAccessibilityLabel("更新日志")
-        button.toolTip = "更新日志"
         button.isBordered = false
         button.refusesFirstResponder = true
         button.font = .systemFont(ofSize: 11)
-        button.contentTintColor = ChatAppearance.secondaryColor
-        button.image = NSImage(systemSymbolName: "doc.text", accessibilityDescription: nil)
         return button
     }
 
     func updateNSView(_ button: NSButton, context: Context) {
-        button.title = compact ? "" : "更新日志"
+        let available = updater.release != nil
+        let label = updater.release.map { "更新日志，发现新版本 " + $0.version } ?? "更新日志"
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+        button.image = NSImage(systemSymbolName: available ? "arrow.down.circle.fill" : "doc.text", accessibilityDescription: nil)
+        button.contentTintColor = available ? .systemRed : ChatAppearance.secondaryColor
+        button.title = compact ? "" : (available ? "有新版" : "更新日志")
         button.imagePosition = compact ? .imageOnly : .imageLeading
         context.coordinator.popover.animates = !reduceMotion
         if !expanded { context.coordinator.popover.close() }
@@ -111,6 +114,7 @@ struct ReleaseNotesButton: NSViewRepresentable {
 }
 
 struct ReleaseNotesView: View {
+    @ObservedObject var updater = AppUpdater.shared
     var notes: IslandReleaseNotes
     var close: () -> Void
 
@@ -124,7 +128,6 @@ struct ReleaseNotesView: View {
                         .foregroundStyle(ChatAppearance.secondaryInk)
                 }
                 Spacer()
-                Button("检查更新") { AppUpdater.shared.check() }
                 Button(action: close) {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .medium))
                         .frame(width: 26, height: 26)
@@ -133,21 +136,57 @@ struct ReleaseNotesView: View {
                     .accessibilityLabel("关闭更新日志").help("关闭更新日志")
             }.padding(16)
             Divider()
-            if notes.entries.isEmpty {
-                Text("此版本的更新日志暂时无法读取。")
-                    .font(.system(size: 12)).padding(16)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-            } else {
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 16) {
-                        ForEach(notes.entries) { entry in
-                            if entry.id != notes.entries.first?.id { Divider() }
-                            release(entry)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack { controls }
+                        VStack(alignment: .leading) { controls }
+                    }.controlSize(.small)
+                    if !updater.status.isEmpty {
+                        Text(updater.status).font(.caption).foregroundStyle(ChatAppearance.secondaryInk)
+                    }
+                    if let latest = updater.release {
+                        Divider()
+                        Text("发现新版本 " + latest.version).font(.headline)
+                        if let info = updater.notes {
+                            Text(verbatim: info.title).fontWeight(.medium)
+                            ForEach(info.changes.indices, id: \.self) { index in
+                                Text(verbatim: "• " + info.changes[index])
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                        } else {
+                            Link("在 GitHub 查看本次更新 ↗", destination: latest.page).foregroundStyle(Color.accentColor)
                         }
-                    }.padding(16)
-                }.accessibilityLabel("各版本更新")
-            }
+                    }
+                    if updater.transfer != nil {
+                        HStack {
+                            ProgressView().controlSize(.small)
+                            Text("正在下载并验证")
+                            Button("取消") { updater.cancel() }
+                        }
+                    } else if updater.release != nil {
+                        Button("下载、验证并打开 DMG") { updater.download() }
+                            .buttonStyle(.borderedProminent).foregroundStyle(.white)
+                    }
+                    Divider()
+                    if notes.entries.isEmpty {
+                        Text("此版本的更新日志暂时无法读取。")
+                    }
+                    ForEach(notes.entries) { entry in
+                        if entry.id != notes.entries.first?.id { Divider() }
+                        release(entry)
+                    }
+                }.font(.system(size: 12))
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+            }.accessibilityLabel("各版本更新")
         }.foregroundStyle(ChatAppearance.ink).background(ChatAppearance.canvas)
+    }
+
+    @ViewBuilder private var controls: some View {
+        Toggle("自动检查更新", isOn: $updater.automatic).toggleStyle(.switch)
+        Spacer(minLength: 4)
+        Button(updater.checking ? "检查中…" : "检查更新") { updater.check() }
+            .disabled(updater.checking)
     }
 
     private func release(_ entry: IslandReleaseNotes.Entry) -> some View {

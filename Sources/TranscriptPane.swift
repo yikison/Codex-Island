@@ -20,7 +20,7 @@ struct TranscriptPane:View,Equatable {
     var readError=""
     var compact=false
     static func ==(lhs:Self,rhs:Self)->Bool {
-        lhs.chat==rhs.chat && lhs.items==rhs.items && lhs.expanded==rhs.expanded && lhs.transcriptSelection === rhs.transcriptSelection && lhs.loadingEarlier==rhs.loadingEarlier && lhs.readError==rhs.readError && lhs.compact==rhs.compact
+        lhs.activity === rhs.activity && lhs.chat==rhs.chat && lhs.items==rhs.items && lhs.expanded==rhs.expanded && lhs.transcriptSelection === rhs.transcriptSelection && lhs.loadingEarlier==rhs.loadingEarlier && lhs.readError==rhs.readError && lhs.compact==rhs.compact
     }
     var body:some View {
         VStack(spacing:0){
@@ -28,7 +28,6 @@ struct TranscriptPane:View,Equatable {
                 VStack(alignment:.leading,spacing:compact ? 2:4){
                     if !compact {Text(chat.project).font(.system(size:9)).foregroundStyle(secondaryInk).lineLimit(1)}
                     Text(chat.title.replacingOccurrences(of:"\n",with:" ")).font(.system(size:11,weight:.semibold)).lineLimit(1)
-                    DesktopActivityBadge(activity:activity,chat:chat,expanded:expanded,readError:readError,compact:compact)
                 }
                 Spacer(minLength:6)
                 Button{openOriginal()} label:{Image(systemName:"arrow.up.forward.square").font(.system(size:11))}.buttonStyle(.plain).help("打开原对话")
@@ -38,6 +37,12 @@ struct TranscriptPane:View,Equatable {
                 NativeTranscript(chat:chat,lines:lines,items:items,expanded:expanded,selection:transcriptSelection,rowWidth:max(1,viewport.size.width-24),thumbnailRevision:imageThumbnails.revision,loadingEarlier:loadingEarlier,readError:readError,preview:preview,retry:retry,loadEarlier:loadEarlier)
                     .frame(width:viewport.size.width,height:viewport.size.height)
             }
+            // Outside the scroller so streaming and browsing history never move the status.
+            DesktopActivityBadge(activity:activity,chat:chat,expanded:expanded,readError:readError,compact:compact)
+                .id(chat.id)
+                .frame(maxWidth:.infinity,alignment:.leading)
+                .padding(.horizontal,compact ? 9:16)
+                .layoutPriority(1)
         }
     }
 }
@@ -47,7 +52,10 @@ struct MessageImages:View {
     var paths:[String]
     var preview:(ImageAttachment)->Void
     static func size(_ path:String)->CGSize {
-        guard let image=ImageAttachment.thumbnail(path),image.size.width>0,image.size.height>0 else{return CGSize(width:120,height:80)}
+        thumbnailSize(ImageAttachment.thumbnail(path))
+    }
+    static func thumbnailSize(_ image:NSImage?)->CGSize {
+        guard let image,image.size.width>0,image.size.height>0 else{return CGSize(width:120,height:80)}
         return scaledSize(image.size)
     }
     static func scaledSize(_ size:CGSize)->CGSize {

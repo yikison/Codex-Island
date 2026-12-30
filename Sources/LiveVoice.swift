@@ -345,7 +345,13 @@ final class LiveVoiceController:NSObject,ObservableObject,WKUIDelegate,WKNavigat
               params["threadId"] as? String==sessionThread else{return}
         if let session=params["voiceSessionId"] as? String,session != generation.uuidString {return}
         switch event["method"] as? String {
-        case "thread/realtime/sdp":markConnection("serviceAnswered");status="正在建立语音通道…";if let sdp=params["sdp"] as? String,let encoded=try? JSONSerialization.data(withJSONObject:[sdp]),let json=String(data:encoded,encoding:.utf8) {script("window.acceptAnswer(\(json)[0])")}
+        case "thread/realtime/sdp":
+            guard phase == .connecting,connectionStages["serviceAnswered"]==nil else{return}
+            guard let sdp=params["sdp"] as? String,!sdp.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty,
+                  let encoded=try? JSONSerialization.data(withJSONObject:[sdp]),let json=String(data:encoded,encoding:.utf8)
+            else {fail("语音服务应答无效，请重新连接");return}
+            markConnection("serviceAnswered");status="正在建立语音通道…"
+            script("window.acceptAnswer(\(json)[0])")
         case "thread/realtime/error":fail("语音连接失败："+(params["message"] as? String ?? "请重试"))
         case "thread/realtime/closed":fail("语音已断开，可以重新连接")
         case "thread/realtime/transcript/done":store.refresh()
@@ -394,7 +400,8 @@ final class LiveVoiceController:NSObject,ObservableObject,WKUIDelegate,WKNavigat
     private func fail(_ message:String){if phase == .connecting {markConnection("failed");saveConnectionTiming(success:false)};cleanup();phase = .failed;status=message;onProbeEvent?("failed")}
     func end(){
         cleanup();phase = .ended
-        status=unconfirmedStop==nil ? "语音已结束":"本机麦克风已关闭，正在确认通话结束…"
+        if stopToken != nil {status="本机麦克风已关闭，正在确认通话结束…"}
+        else {status=unconfirmedStop==nil ? "语音已结束":"麦克风已关闭，通话结束未获后台确认"}
         store.refresh()
     }
     func prepareForTermination(_ reply:@escaping()->Void)->Bool {
@@ -408,9 +415,12 @@ final class LiveVoiceController:NSObject,ObservableObject,WKUIDelegate,WKNavigat
         let reply=onTerminationStop;onTerminationStop=nil;reply?()
     }
     private func cleanup(){
+        guard !ending else{return}
+        pendingStart=false;preparedThread=nil;preparedSDP=nil
         mediaNavigation=nil;loadedGeneration=nil;microphoneGeneration=nil
         ending=true;captions.endSession();transcriptCheckpoint?.cancel();transcriptCheckpoint=nil;saveTranscript();timeout?.cancel();timeout=nil;generation=UUID();afterStop=nil;store.liveVoiceActive=false;signal.reset()
         if let view=web {
+            view.navigationDelegate=nil;view.uiDelegate=nil;view.stopLoading()
             view.evaluateJavaScript("window.stopVoice()",completionHandler:nil)
             view.pauseAllMediaPlayback(completionHandler:nil)
             view.setMicrophoneCaptureState(.none,completionHandler:nil)
