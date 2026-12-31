@@ -202,7 +202,7 @@ struct CompactQuotaRing:View {
 }
 
 struct BadgeView:View {
-    @AppStorage("islandQuotaVisible") private var quotaVisible=true
+    @AppStorage("islandQuotaVisible") private var quotaVisible=false
     @AppStorage("islandQuotaSplit") private var quotaSplit=false
     @ObservedObject var pendingMenu=PendingMenuState()
     @ObservedObject var store:IslandStore

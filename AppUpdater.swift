@@ -130,7 +130,7 @@ struct SignedRelease {
     func check() { run(manually: true) }
 
     private func fetch(_ url: URL) async throws -> Data {
-        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 20)
+        let request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         let (data, response) = try await session.data(for: request)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         return data
@@ -155,7 +155,7 @@ struct SignedRelease {
         lastAttempt = Date()
         manual = manually
         checking = true
-        status = ""
+        status = "正在核对公开版本…"
         job = Task {
             defer { job = nil; checking = false; manual = false }
             do {
@@ -165,11 +165,12 @@ struct SignedRelease {
                 guard let installed else { throw URLError(.badServerResponse) }
                 guard latest.build > installed else {
                     clearUpdate()
-                    if manual { status = "已是最新版本" }
+                    status = "已是最新版本"
                     return
                 }
                 if defaults.data(forKey: "pendingUpdate") != data { clearUpdate() }
                 defaults.set(data, forKey: "pendingUpdate")
+                status = ""
                 release = latest
                 if let raw = try? await fetch(latest.downloadURL("notes.txt")),
                    !Task.isCancelled, let verified = try? latest.notes(raw) {
@@ -177,7 +178,11 @@ struct SignedRelease {
                     notes = verified
                 }
             } catch {
-                if !Task.isCancelled { status = "检查失败，请检查网络后重试" }
+                if !Task.isCancelled {
+                    status = "暂时无法检查更新，请稍后重试"
+                    if automatic && online != false { scheduleRecovery() }
+                } else {status = ""}
+
             }
         }
     }

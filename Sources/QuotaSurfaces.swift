@@ -5,8 +5,8 @@ import Combine
 struct QuotaSettingsButton:View {
     @State private var showing=false
     @AppStorage("islandBadgeHidden") private var hidden=false
-    @AppStorage("islandQuotaVisible") private var inside=true
-    @AppStorage("islandQuotaFloating") private var floating=false
+    @AppStorage("islandQuotaVisible") private var inside=false
+    @AppStorage("islandQuotaFloating") private var floating=true
     @AppStorage("islandQuotaDesktop") private var desktop=false
     @AppStorage("islandQuotaSplit") private var split=false
     @AppStorage("islandQuotaColor") private var color="mint"
@@ -16,6 +16,7 @@ struct QuotaSettingsButton:View {
         }.buttonStyle(IslandHoverStyle()).help("灵动岛与额度环").accessibilityLabel("灵动岛与额度环")
         .popover(isPresented:$showing,arrowEdge:.bottom){
             VStack(alignment:.leading,spacing:12) {
+                QuotaHelpHeader()
                 Toggle("顶部灵动岛",isOn:Binding(get:{!hidden},set:{hidden = !$0}))
                 Toggle("岛内额度环",isOn:$inside).disabled(hidden)
                 Toggle("独立额度环",isOn:$floating)
@@ -68,8 +69,9 @@ private struct QuotaDisplay:View {
 }
 private final class QuotaHost:NSHostingView<QuotaDisplay>{
     var open:(()->Void)?
+    override func rightMouseDown(with event:NSEvent){if let menu {NSMenu.popUpContextMenu(menu,with:event,for:self)}}
     override func mouseDown(with event:NSEvent){
-        if rootView.card { window?.performDrag(with:event) } else {open?()}
+        if rootView.card { window?.performDrag(with:event) } else {rightMouseDown(with:event)}
     }
 }
 final class QuotaSurfaces:NSObject {
@@ -82,7 +84,32 @@ final class QuotaSurfaces:NSObject {
     private let defaults=UserDefaults.standard
     var hidden:Bool {defaults.bool(forKey:"islandBadgeHidden")}
     var changed:(()->Void)?
+    private var openIsland:(()->Void)?
+    @objc private func showIsland(){openIsland?()}
+    @objc private func choose(_ sender:NSMenuItem){
+        defaults.set(sender.tag==1,forKey:"islandQuotaSplit")
+    }
+    private func ringMenu()->NSMenu {
+        let menu=NSMenu()
+        for (index,title) in ["同心双圈","并排双圈"].enumerated(){
+            let option=NSMenuItem(title:title,action:#selector(choose(_:)),keyEquivalent:"")
+            option.target=self;option.tag=index
+            option.state=defaults.bool(forKey:"islandQuotaSplit") == (index==1) ? .on:.off
+            menu.addItem(option)
+        }
+        let help=NSMenuItem(title:"怎么看额度环？",action:nil,keyEquivalent:"")
+        let guide=NSMenu()
+        for text in ["只有周额度时显示单圈","同心 · 外圈和数字是每周，内圈是 5 小时","并排 · 左边是 5 小时，右边是每周"] {
+            guide.addItem(withTitle:text,action:nil,keyEquivalent:"")
+        }
+        help.submenu=guide;menu.addItem(help)
+        menu.addItem(.separator())
+        menu.addItem(withTitle:"打开灵动岛",action:#selector(showIsland),keyEquivalent:"").target=self
+        return menu
+    }
     func start(_ store:IslandStore,open:@escaping ()->Void){
+        defaults.register(defaults:["islandQuotaFloating":true,"islandQuotaVisible":false])
+        openIsland=open
         for p in [ring,card] {
             let large=p===card
             p.isOpaque=false;p.backgroundColor = .clear;p.hasShadow=false;p.hidesOnDeactivate=false
@@ -119,6 +146,7 @@ final class QuotaSurfaces:NSObject {
     private var flags:[Bool] { [hidden,defaults.bool(forKey:"islandQuotaFloating"),defaults.bool(forKey:"islandQuotaDesktop"),defaults.bool(forKey:"islandQuotaSplit")] }
     func layout(_ frame:NSRect){
         guard !frame.isEmpty else{return}
+        if previous != flags {ring.contentView?.menu=ringMenu();card.contentView?.menu=ringMenu()}
         anchor=frame;previous=flags
         if hidden,recovery==nil {
             let item=NSStatusBar.system.statusItem(withLength:NSStatusItem.squareLength)
