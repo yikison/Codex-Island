@@ -8,33 +8,34 @@ struct QuotaControls: View {
     @Binding var color: String
     var island: Binding<Bool>? = nil
     var unavailable = false
-    @State private var expanded: String?
 
     var body: some View {
-        VStack(alignment:.leading, spacing:9) {
+        VStack(alignment:.leading, spacing:12) {
             Text("额度显示").font(.headline).padding(.bottom,3)
             if let island {
-                row("顶部灵动岛","关闭后，点菜单栏的圆环可以恢复灵动岛。") {
+                row("顶部灵动岛","关闭后点菜单栏圆环恢复") {
                     Toggle("顶部灵动岛",isOn:island).labelsHidden()
                 }
             }
-            row("左侧独立额度环","显示在灵动岛左边。点小圈可以直接切换双圈样式。") {
+            row("左侧独立额度环","点左侧小圈切换样式") {
                 Toggle("左侧独立额度环",isOn:$outside).labelsHidden().disabled(unavailable)
             }
-            row("岛内额度环","在收起的灵动岛内显示额度，可以和左侧小圈同时开启。") {
+            row("岛内额度环","收起时显示在岛内") {
                 Toggle("岛内额度环",isOn:$inside).labelsHidden().disabled(island?.wrappedValue == false)
             }
-            row("桌面额度卡片","在桌面单独显示。拖动卡片移动位置，拖右下角调整大小。") {
+            row("桌面额度卡片","拖动右下角调整大小") {
                 Toggle("桌面额度卡片",isOn:$desktop).labelsHidden().disabled(unavailable)
             }
             Divider().padding(.vertical,2)
-            row("双圈样式","数字是剩余百分比。只有周额度时显示单圈。",diagram:true) {
+            row("双圈样式",split ? "左 5 小时 · 右每周":"内 5 小时 · 外每周",diagram:true) {
                 Picker("双圈样式",selection:$split) {
                     Text("同心").tag(false)
                     Text("并排").tag(true)
                 }.labelsHidden().pickerStyle(.segmented).frame(width:122)
             }
-            row("圆环颜色",island == nil ? "同时改变左侧和岛内的额度环颜色。桌面卡片颜色单独设置。" : "左侧、岛内和桌面卡片共用这个颜色。") {
+            Text("数字是剩余百分比。只有周额度时显示单圈。")
+                .font(.system(size:12)).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+            row("圆环颜色",island == nil ? "左侧和岛内同步换色" : "三个位置同步换色") {
                 HStack(spacing:3) {
                     ForEach(["mint","sky","amber","rose","white"],id:\.self){ key in
                         Button{color=key}label:{
@@ -50,37 +51,24 @@ struct QuotaControls: View {
     }
 
     private func row<C:View>(_ title:String,_ message:String,diagram:Bool=false,@ViewBuilder control:()->C)->some View {
-        let active=expanded == title
-        return VStack(alignment:.leading,spacing:5) {
-            HStack(spacing:7) {
+        HStack(spacing:12) {
+            HStack(spacing:4) {
                 Text(title).fixedSize()
                 Spacer(minLength:0)
                 control()
-                Button { expanded = active ? nil:title } label: {
-                    Image(systemName:active ? "questionmark.circle.fill":"questionmark.circle")
-                        .font(.system(size:15)).foregroundStyle(active ? Color.accentColor:Color.secondary)
-                        .frame(width:24,height:24).contentShape(Rectangle())
-                }.buttonStyle(.plain).help(message)
-                    .accessibilityLabel((active ? "收起":"查看")+title+"说明")
-            }
-            if active {
-                VStack(alignment:.leading,spacing:7) {
-                    if diagram {
-                        HStack(spacing:8) {
-                            ZStack {arc(22,0.72,.accentColor);arc(14,0.44,.secondary)}.frame(width:40)
-                            Text("外圈和数字是每周，内圈是 5 小时")
-                        }
-                        HStack(spacing:8) {
-                            HStack(spacing:4){arc(16,0.44,.secondary);arc(16,0.72,.accentColor)}.frame(width:40)
-                            Text("左边是 5 小时，右边是每周")
-                        }
+            }.frame(width:188)
+            HStack(spacing:6) {
+                if diagram {
+                    if split {
+                        HStack(spacing:3) {arc(14,0.44,.secondary);arc(14,0.72,.accentColor)}
+                    } else {
+                        ZStack {arc(21,0.72,.accentColor);arc(13,0.44,.secondary)}.frame(width:31)
                     }
-                    Text(message).foregroundStyle(.secondary)
-                }.font(.system(size:12)).fixedSize(horizontal:false,vertical:true)
-                    .frame(maxWidth:.infinity,alignment:.leading).padding(9)
-                    .background(Color.secondary.opacity(0.08),in:RoundedRectangle(cornerRadius:8))
-            }
-        }
+                }
+                Text(message).font(.system(size:12)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal:false,vertical:true)
+            }.frame(maxWidth:.infinity,alignment:.leading)
+        }.frame(minHeight:24)
     }
 
     private func arc(_ size:CGFloat,_ amount:CGFloat,_ color:Color)->some View {

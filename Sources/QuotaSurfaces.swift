@@ -18,8 +18,7 @@ struct QuotaSettingsButton:View {
             VStack(alignment:.leading,spacing:12) {
                 QuotaControls(outside:$floating,inside:$inside,desktop:$desktop,split:$split,color:$color,
                               island:Binding(get:{!hidden},set:{hidden = !$0}))
-                if hidden {Text("从菜单栏的圆环恢复灵动岛").font(.caption).foregroundStyle(.secondary)}
-            }.toggleStyle(.switch).controlSize(.small).padding(16).frame(width:296)
+            }.toggleStyle(.switch).controlSize(.small).padding(16).frame(width:398)
         }
     }
 }
