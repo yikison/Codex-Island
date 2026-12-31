@@ -16,28 +16,10 @@ struct QuotaSettingsButton:View {
         }.buttonStyle(IslandHoverStyle()).help("灵动岛与额度环").accessibilityLabel("灵动岛与额度环")
         .popover(isPresented:$showing,arrowEdge:.bottom){
             VStack(alignment:.leading,spacing:12) {
-                QuotaHelpHeader()
-                Toggle("顶部灵动岛",isOn:Binding(get:{!hidden},set:{hidden = !$0}))
-                Toggle("岛内额度环",isOn:$inside).disabled(hidden)
-                Toggle("独立额度环",isOn:$floating)
-                Toggle("桌面额度卡片",isOn:$desktop)
-                Divider()
-                Picker("双圈",selection:$split){
-                    Label("同心",systemImage:"circle.circle").tag(false)
-                    Label("并排",systemImage:"circle.grid.2x1").tag(true)
-                }.pickerStyle(.segmented)
-                HStack {
-                    ForEach(["mint","sky","amber","rose","white"],id:\.self){ key in
-                        Button{color=key}label:{
-                            Circle().fill(["mint":Color.mint,"sky":.cyan,"amber":.orange,"rose":.pink][key] ?? .primary)
-                              .frame(width:18,height:18).padding(3)
-                              .overlay(Circle().stroke(Color.primary.opacity(color==key ? 0.8:0),lineWidth:1.5))
-                        }.buttonStyle(.plain).accessibilityLabel(["mint":"薄荷","sky":"天蓝","amber":"琥珀","rose":"玫瑰"][key] ?? "黑白")
-                        if key != "white" {Spacer()}
-                    }
-                }
+                QuotaControls(outside:$floating,inside:$inside,desktop:$desktop,split:$split,color:$color,
+                              island:Binding(get:{!hidden},set:{hidden = !$0}))
                 if hidden {Text("从菜单栏的圆环恢复灵动岛").font(.caption).foregroundStyle(.secondary)}
-            }.toggleStyle(.switch).controlSize(.small).padding(16).frame(width:236)
+            }.toggleStyle(.switch).controlSize(.small).padding(16).frame(width:296)
         }
     }
 }
