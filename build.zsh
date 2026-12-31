@@ -13,13 +13,23 @@ if [[ -z "$T" ]]; then
   T="$(swift build "${opts[@]}" --show-bin-path)"
 fi
 mkdir -p "$C/MacOS"
+sp="$W/sparkle-2.11.2"
+if [[ ! -d "$sp/Sparkle.xcframework" ]]; then
+  curl -fsSL https://github.com/sparkle-project/Sparkle/releases/download/2.11.2/Sparkle-for-Swift-Package-Manager.zip -o "$D/sparkle.zip"
+  echo "0510ce38ba0f7404ea1898c90eb6126990f995fca74e6d0e6145651e5896fa68  $D/sparkle.zip" | shasum -a 256 -c -
+  ditto -x -k "$D/sparkle.zip" "$sp"
+  rm "$D/sparkle.zip"
+fi
+mkdir -p "$C/Frameworks"
+ditto "$sp/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework" "$C/Frameworks/Sparkle.framework"
 cp Info.plist "$C/"
 cp -R Resources "$C/"
+cp "$sp/LICENSE" "$C/Resources/Sparkle-LICENSE.txt"
 cp ReleaseNotes.json "$C/Resources/"
 cp -R "$T/SwiftTerm_SwiftTerm.bundle" "$C/Resources/"
 chmod 755 "$C/Resources/启用后台直连.command"
 xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -c Sources/DictationAudioTap.m -o "$W/tap.o"
-xcrun swiftc -target "$(uname -m)-apple-macosx13.0" -module-name CodexIsland -import-objc-header Sources/DictationAudioTap.h "$W/tap.o" -Osize -whole-module-optimization -num-threads 2 -swift-version 5 -I "$T/Modules" "$T/libIslandTerminalKit.a" -framework AppKit -framework SwiftUI -framework Speech -framework AVFoundation -framework CoreAudio -framework WebKit -framework PDFKit -lsqlite3 Sources/*.swift AppUpdater.swift -o "$C/MacOS/CodexIsland"
+xcrun swiftc -target "$(uname -m)-apple-macosx13.0" -module-name CodexIsland -import-objc-header Sources/DictationAudioTap.h "$W/tap.o" -Osize -whole-module-optimization -num-threads 2 -swift-version 5 -I "$T/Modules" "$T/libIslandTerminalKit.a" -F "$C/Frameworks" -framework Sparkle -Xlinker -rpath -Xlinker @executable_path/../Frameworks -framework AppKit -framework SwiftUI -framework Speech -framework AVFoundation -framework CoreAudio -framework WebKit -framework PDFKit -lsqlite3 Sources/*.swift AppUpdater.swift -o "$C/MacOS/CodexIsland"
 xcrun strip -S -x "$C/MacOS/CodexIsland"
 identity=${SIGN_IDENTITY:--}
 if [[ "$identity" != "-" ]]; then

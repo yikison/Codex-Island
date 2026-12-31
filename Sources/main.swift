@@ -116,11 +116,12 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         // Prevent duplicate instances without adding a launch agent.
         if NSRunningApplication.runningApplications(withBundleIdentifier:"local.mac.codexisland").count>1 {NSApp.terminate(nil);return}
         AppUpdater.shared.start()
+        AutomaticInstall.shared.start()
         surfaces.start(store){ [weak self] in self?.expand(activate:true) }
         surfaces.changed={ [weak self] in self?.ensureVisibility(force:true) }
         badge=panel();badge.hasShadow=false
         content=panel(acceptsKeyboard:true);content.hasShadow=true
-        let b=HoverHost(rootView:BadgeView(pendingMenu:pendingMenu,store:store,open:{[weak self] in self?.expand(activate:true)},voice:{[weak self] in self?.openLiveVoice()},revealPending:{[weak self] in self?.revealPendingQuestions()}));b.sizingOptions=[]
+        let b=HoverHost(rootView:BadgeView(pendingMenu:pendingMenu,store:store,open:{[weak self] in self?.expand(activate:true)},revealPending:{[weak self] in self?.revealPendingQuestions()}));b.sizingOptions=[]
         b.enter={[weak self]in self?.setCompactHover(true)};badge.contentView=b
         liveVoice=LiveVoiceController(store:store)
         liveVoice?.openChat={[weak self] id in self?.openCodex(id)}
@@ -304,7 +305,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         if compactGeometry != geometry {
             compactGeometry=geometry
             if let host=badge.contentView as? HoverHost<BadgeView> {
-                host.rootView=BadgeView(pendingMenu:pendingMenu,store:store,geometry:geometry,open:{[weak self] in self?.expand(activate:true)},voice:{[weak self] in self?.openLiveVoice()},revealPending:{[weak self] in self?.revealPendingQuestions()})
+                host.rootView=BadgeView(pendingMenu:pendingMenu,store:store,geometry:geometry,open:{[weak self] in self?.expand(activate:true)},revealPending:{[weak self] in self?.revealPendingQuestions()})
             }
         }
         let badgeFrame=geometry.displayFrame(hovered:store.compactHovered)
@@ -470,7 +471,6 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     }
     func presentQuestion(){questionPrompt?.presentPending()}
     private func revealPendingQuestions(){
-        guard !pendingMenu.paused else{return}
         questionPrompt?.revealPending()
     }
     func outsideClick(mouse:NSPoint,eventWindow:NSWindow?=nil){

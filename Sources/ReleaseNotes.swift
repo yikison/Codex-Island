@@ -146,6 +146,7 @@ struct ReleaseNotesButton: NSViewRepresentable {
 
 struct ReleaseNotesView: View {
     @ObservedObject var updater = AppUpdater.shared
+    @ObservedObject var installer = AutomaticInstall.shared
     @State private var history = false
     var notes: IslandReleaseNotes
     var close: () -> Void
@@ -182,6 +183,9 @@ struct ReleaseNotesView: View {
                         HStack { controls }
                         VStack(alignment: .leading) { controls }
                     }.controlSize(.small)
+                    Toggle("自动安装更新",isOn:$installer.enabled).toggleStyle(.switch).controlSize(.small)
+                        .disabled(!updater.automatic)
+                    Text(installer.message ?? "后台下载并验证，正常退出时安装。").font(.caption).foregroundStyle(ChatAppearance.secondaryInk)
                     if !updater.status.isEmpty {
                         Text(updater.status).font(.caption).foregroundStyle(ChatAppearance.secondaryInk)
                     }
@@ -217,7 +221,7 @@ struct ReleaseNotesView: View {
     }
 
     @ViewBuilder private var controls: some View {
-        Toggle("自动检查更新", isOn: $updater.automatic).toggleStyle(.switch)
+        Toggle("自动检查更新", isOn: $updater.automatic).toggleStyle(.switch).onChange(of:updater.automatic){if !$0 {installer.enabled=false}}
         Spacer(minLength: 4)
         Button(updater.checking ? "检查中…" : "检查更新") { updater.check() }
             .disabled(updater.checking)

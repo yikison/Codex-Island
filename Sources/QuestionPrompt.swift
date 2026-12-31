@@ -93,9 +93,13 @@ final class QuestionPromptController {
     private let ordersWindows:Bool
     var beforePresent:(()->Void)?
     private var interrupted=true
+    // User-initiated replay is scoped to these cards, never future arrivals.
+    private var replay=Set<Identity>()
+    private var blocked:Bool { silenced && replay.isEmpty }
     var silenced=false {
         didSet {
             if silenced {
+                replay.removeAll()
                 interrupted=true
                 swipeID=nil;swipeHost=nil;horizontal=false;pressedHost=nil
                 panel.orderOut(nil);updateTimer()
@@ -103,7 +107,7 @@ final class QuestionPromptController {
             else if oldValue {scheduleSync()}
         }
     }
-    var canPresent:Bool {!silenced && !store.displaySleeping && !ids.isEmpty}
+    var canPresent:Bool {!blocked && !store.displaySleeping && !ids.isEmpty}
     private var observation:AnyCancellable?
     private var scheduled=false
     private var needsLayout=false
@@ -172,8 +176,11 @@ final class QuestionPromptController {
     }
     func revealPending(){
         beforePresent?()
-        guard !silenced,!store.displaySleeping else{return}
-        for q in store.confirmationQuestions where hidden.contains(Identity(q)) && eligible(q,includeBusy:true) {
+        guard !store.displaySleeping else{return}
+        replay.removeAll()
+        elapsed.removeAll()
+        for q in store.confirmationQuestions where eligible(q,includeBusy:true) {
+            if silenced {replay.insert(Identity(q))}
             hidden.remove(Identity(q))
         }
         // Rebuild the visible order from the original arrival metadata.
@@ -361,16 +368,21 @@ final class QuestionPromptController {
             }
             keys[identity]=id
         }
-        if silenced || store.displaySleeping {
+        if store.displaySleeping || !store.backendReady {replay.removeAll()}
+        replay.formIntersection(active)
+        replay.subtract(hidden)
+        if blocked || store.displaySleeping {
             interrupted=true
             swipeID=nil;swipeHost=nil;horizontal=false;pressedHost=nil
+            let oldCount=ids.count
             ids.removeAll{cards[$0]==nil}
+            if ids.count != oldCount {needsLayout=true;movedSincePress=true}
             if panel.isVisible {panel.orderOut(nil)}
             return
         }
         let mounted=Set(ids)
         var byID:[String:IslandQuestion]=[:]
-        for q in pending where !hidden.contains(Identity(q)) {
+        for q in pending where !hidden.contains(Identity(q)) && (!silenced || replay.contains(Identity(q))) {
             let identity=Identity(q)
             let id=keys[identity] ?? (cards[q.id]==nil && byID[q.id]==nil ? q.id:UUID().uuidString)
             // Keep an already displayed grouped answer locked until receipt.

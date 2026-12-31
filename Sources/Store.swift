@@ -419,7 +419,7 @@ final class IslandStore: ObservableObject {
     @Published var previewImage:ImageAttachment?
     @Published var quota:IslandQuotaSnapshot?
     var nextQuotaRead=Date.distantPast
-    var readingQuota=false
+    @Published var readingQuota=false
     var readingWidgetQuota=false
     #if CODEX_ISLAND_CHECKS
     var quotaWidgetForChecks:URL?
@@ -495,7 +495,7 @@ final class IslandStore: ObservableObject {
     private var chatIndexRetry:DispatchWorkItem?
     private var refreshDeadline=Date.distantFuture
     private var lastRefresh=Date.distantPast
-    init(previewOnly:Bool=false,outboxFile:OutboxFile=OutboxFile()){self.outboxFile=outboxFile;self.previewOnly=previewOnly;sidebarExpansion=SidebarProjectExpansion(defaults:previewOnly ? nil:.standard);if previewOnly{loadingChats=false;return};if let data=UserDefaults.standard.data(forKey:"permissionRestore.v1"),let saved=try? JSONDecoder().decode([String:PermissionRestore].self,from:data){permissionRestores=saved};showsHistory=UserDefaults.standard.bool(forKey:"sidebarShowsHistory.v2");preferredChatID=UserDefaults.standard.string(forKey:Self.selectionKey) ?? "";models=ModelCatalog.load();serviceTierSelections=UserDefaults.standard.dictionary(forKey:"conversationServiceTiers.v1") as? [String:String] ?? [:];effortSelections=UserDefaults.standard.dictionary(forKey:"conversationEfforts.v1") as? [String:String] ?? [:];if let data=UserDefaults.standard.data(forKey:"conversationModels.v1"),let saved=try? JSONDecoder().decode([String:ModelChoice].self,from:data){modelSelections=saved};loadPendingOutbox(read:outboxFile.load);preservedDrafts=(try? DraftRecoveryFile().load()) ?? [];drafts=UserDefaults.standard.dictionary(forKey:"conversationDrafts") as? [String:String] ?? [:];if let data=UserDefaults.standard.data(forKey:"conversationImageDrafts"),let saved=try? JSONDecoder().decode([String:[ImageAttachment]].self,from:data){imageDrafts=saved};fileMonitor.onChange={[weak self] path in guard let self else{return};self.requestRefresh(urgent:self.confirmationPaths.contains(path),indexOnly:path.hasSuffix(".sqlite") || path.hasSuffix(".sqlite-wal"))};configureBackground();refresh();timer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){[weak self]_ in self?.refresh()};timer?.tolerance=1.5 }
+    init(previewOnly:Bool=false,outboxFile:OutboxFile=OutboxFile()){self.outboxFile=outboxFile;self.previewOnly=previewOnly;sidebarExpansion=SidebarProjectExpansion(defaults:previewOnly ? nil:.standard);if previewOnly{loadingChats=false;return};if let data=UserDefaults.standard.data(forKey:"permissionRestore.v1"),let saved=try? JSONDecoder().decode([String:PermissionRestore].self,from:data){permissionRestores=saved};showsHistory=UserDefaults.standard.bool(forKey:"sidebarShowsHistory.v2");preferredChatID=UserDefaults.standard.string(forKey:Self.selectionKey) ?? "";models=ModelCatalog.load();serviceTierSelections=UserDefaults.standard.dictionary(forKey:"conversationServiceTiers.v1") as? [String:String] ?? [:];effortSelections=UserDefaults.standard.dictionary(forKey:"conversationEfforts.v1") as? [String:String] ?? [:];if let data=UserDefaults.standard.data(forKey:"conversationModels.v1"),let saved=try? JSONDecoder().decode([String:ModelChoice].self,from:data){modelSelections=saved};loadPendingOutbox(read:outboxFile.load);preservedDrafts=(try? DraftRecoveryFile().load()) ?? [];drafts=UserDefaults.standard.dictionary(forKey:"conversationDrafts") as? [String:String] ?? [:];if let data=UserDefaults.standard.data(forKey:"conversationImageDrafts"),let saved=try? JSONDecoder().decode([String:[ImageAttachment]].self,from:data){imageDrafts=saved};fileMonitor.onQuestionHint={[weak self] in self?.requestRefresh(questionHint:true)};fileMonitor.onChange={[weak self] path in guard let self else{return};self.requestRefresh(urgent:self.confirmationPaths.contains(path),indexOnly:path.hasSuffix(".sqlite") || path.hasSuffix(".sqlite-wal"))};configureBackground();refresh();timer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){[weak self]_ in self?.refresh()};timer?.tolerance=1.5 }
     #if CODEX_ISLAND_CHECKS
     convenience init(previewSidebar:DesktopSidebar){
         self.init(previewOnly:true)
@@ -614,12 +614,12 @@ final class IslandStore: ObservableObject {
         guard next != selected else{return}
         choose(next)
     }
-    func requestRefresh(urgent:Bool=true,indexOnly:Bool=false){
+    func requestRefresh(urgent:Bool=true,indexOnly:Bool=false,questionHint:Bool=false){
         guard !previewOnly,!displaySleeping else{return}
         if urgent && busy {urgentRefreshPending=true;refreshPending=true;return}
         // Coalesce index churn while collapsed. Direct session events still preempt it.
         let interval:Double = expanded ? 0.25 : (indexOnly ? 4 : 2)
-        let delay=urgent ? 0.06:max(0.08,interval-Date().timeIntervalSince(lastRefresh))
+        let delay=urgent ? (questionHint ? 0.008:0.06):max(0.08,interval-Date().timeIntervalSince(lastRefresh))
         let deadline=Date().addingTimeInterval(delay)
         guard refreshWork==nil || deadline<refreshDeadline else{return}
         refreshWork?.cancel();refreshDeadline=deadline

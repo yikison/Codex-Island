@@ -445,7 +445,7 @@ struct IslandView:View {
                     .help("无法读取勿扰状态，自动提醒已暂停。请在 Codex 查看待处理事项。")
             }
             let compactNotes=width<600
-            QuotaSettingsButton()
+            QuotaSettingsButton(compact:width < 700)
             ReleaseNotesButton(expanded:store.expanded,compact:compactNotes,unread:showChanges,onRead:markChangesRead)
                 .frame(width:compactNotes ? 62:90,height:26)
                 .background(showChanges ? Color.accentColor.opacity(0.13) : ChatAppearance.quietControl,in:Capsule())

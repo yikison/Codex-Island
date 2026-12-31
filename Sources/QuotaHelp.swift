@@ -11,13 +11,13 @@ struct QuotaControls: View {
 
     var body: some View {
         VStack(alignment:.leading, spacing:12) {
-            Text("额度显示").font(.headline).padding(.bottom,3)
+            Text("自定义额度环").font(.headline).padding(.bottom,3)
             if let island {
                 row("顶部灵动岛","关闭后点菜单栏圆环恢复") {
                     Toggle("顶部灵动岛",isOn:island).labelsHidden()
                 }
             }
-            row("左侧独立额度环","点左侧小圈切换样式") {
+            row("左侧独立额度环","点圆环看剩余与重置时间") {
                 Toggle("左侧独立额度环",isOn:$outside).labelsHidden().disabled(unavailable)
             }
             row("岛内额度环","收起时显示在岛内") {

@@ -89,7 +89,7 @@ private struct CompactSignalView:View {
 }
 
 struct CompactIslandGeometry:Equatable {
-    enum Target {case tasks,voice}
+    enum Target {case tasks,face}
     let frame:NSRect
     let controlHeight:CGFloat
     let cameraWidth:CGFloat
@@ -119,7 +119,7 @@ struct CompactIslandGeometry:Equatable {
         guard IslandGeometry.compactContains(point,in:displayFrame(hovered:hovered)) else{return nil}
         let width=Self.controlWidth
         let face=NSRect(x:frame.maxX-width,y:frame.maxY-controlHeight,width:width,height:controlHeight)
-        return IslandGeometry.compactContains(point,in:face) ? .voice:.tasks
+        return IslandGeometry.compactContains(point,in:face) ? .face:.tasks
     }
 }
 
@@ -209,8 +209,20 @@ struct BadgeView:View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var geometry:CompactIslandGeometry = .single
     var open:()->Void={}
-    var voice:()->Void={}
     var revealPending:()->Void={}
+    @State private var greeting=0
+    @State private var reaction=Reaction.wink
+    @State private var sequence=0
+    @State private var nextReaction=[String:Int]()
+    private func greet(_ signal:CompactSignal){
+        let choices=Reaction.choices(signal)
+        guard !choices.isEmpty else{return}
+        let index=nextReaction[signal.code,default:0]
+        reaction=choices[index]
+        nextReaction[signal.code]=(index+1)%choices.count
+        sequence &+= 1
+        greeting=1
+    }
     var body:some View {
         let signal=store.compactSignal
         let failureLabel=[store.compactThreadFailures.isEmpty ? nil:"Codex 任务异常",
@@ -226,7 +238,7 @@ struct BadgeView:View {
         ZStack(alignment:.topLeading) {
                 CompactIslandShape().fill(ChatAppearance.canvas).allowsHitTesting(false)
                 // The entire body opens the full panel. The
-                // independent face button above it exclusively owns voice.
+                // independent face button above it handles greetings and pending questions.
                 Button(action:open){Color.clear.frame(maxWidth:.infinity,maxHeight:.infinity).contentShape(Rectangle())}.buttonStyle(.plain).accessibilityLabel("打开任务与聊天，整个灵动岛主体")
                 HStack(spacing:0) {
                     Button(action:open) {
@@ -235,11 +247,11 @@ struct BadgeView:View {
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityIdentifier("island-open-tasks")
                         .accessibilityLabel("打开任务与聊天，"+signalLabel)
-                        .help(store.confirmationQuestions.isEmpty ? signalLabel : signalLabel+(pendingMenu.paused ? "，重看待确认已暂停":"，右键重看待确认"))
+                        .help(store.confirmationQuestions.isEmpty ? signalLabel : signalLabel+"，点击右侧小人重看待确认")
                         .contextMenu {
                             if !store.confirmationQuestions.isEmpty {
-                                Button(pendingMenu.paused ? "重看待确认（已暂停）":"重看待确认",action:revealPending)
-                                    .disabled(pendingMenu.paused)
+                                Button("重看待确认",action:revealPending)
+
                             }
                         }
                     if geometry.cameraWidth==0 {Spacer(minLength:0).allowsHitTesting(false)}
@@ -251,18 +263,129 @@ struct BadgeView:View {
                         CompactQuotaRing(window:weekly,fetchedAt:quota.fetchedAt).onTapGesture(perform:open)
                     }
                     if geometry.cameraWidth==0 {Spacer(minLength:0).allowsHitTesting(false)}
-                    Button(action:voice) {
-                        Group {
-                            if store.liveVoiceActive {
-                                Image(systemName:"waveform").font(.system(size:12,weight:.medium)).foregroundStyle(Color.green)
-                            } else {
-                                IslandFace(state:face,animated:(face == .working || store.compactHovered) && !store.expanded && !store.displaySleeping && !reduceMotion)
+                    Button {
+                        if face == .waiting { revealPending() }
+                        else { greet(signal) }
+                    } label: {
+                        ZStack {
+                            let smiling = greeting != 0 && face != .waiting
+                            IslandFace(state:face,animated:!smiling && (face == .working || store.compactHovered) && !store.expanded && !store.displaySleeping && !reduceMotion)
+                                .opacity(smiling ? 0:1)
+                            if smiling {
+                                ReactionFace(kind:reaction,phase:greeting,still:reduceMotion)
+                                    .scaleEffect(min(1,geometry.controlHeight/36))
+                                    .transition(.opacity)
                             }
-                        }.frame(width:CompactIslandGeometry.controlWidth,height:geometry.controlHeight).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel(store.liveVoiceActive ? "返回语音对话":"开始语音对话，\(face.label)").accessibilityIdentifier("island-quick-voice").help("\(face.label)；实时语音对话，首次连接需要稍候")
+                        }
+                        .frame(width:CompactIslandGeometry.controlWidth,height:geometry.controlHeight)
+                        .contentShape(Rectangle())
+                    }.buttonStyle(.plain)
+                    .accessibilityLabel(face == .waiting ? "查看未回答的问题":"打个招呼")
+                    .help(face == .waiting ? "查看未回答的问题":"点一下打招呼")
+                    .onChange(of:signal.code){ _ in greeting=0;sequence &+= 1 }
+                    .task(id:sequence) {
+                        guard greeting != 0 else{return}
+                        do {
+                            for (delay,next) in [(100,2),(185,3),(170,4),(160,5),(120,0)] {
+                                try await Task.sleep(nanoseconds:UInt64(delay)*1_000_000)
+                                try Task.checkCancellation()
+                                greeting=next
+                            }
+                        } catch { }
+                    }
                 }
             }.frame(width:geometry.frame.width,height:geometry.displayFrame(hovered:store.compactHovered).height,alignment:.top)
 
     }
 }
 
+
+private enum Reaction:Int,CaseIterable {
+    case wink,yawn,wave,typing,idea,scan,ponder,stars,cheer,listen,search,puzzle,concern
+    static func choices(_ signal:CompactSignal)->[Reaction] {
+        switch signal {
+        case .idle:return [.yawn,.wave,.wink]
+        case .running:return [.typing,.idea]
+        case .loading:return [.scan,.ponder]
+        case .completed:return [.stars,.cheer]
+        case .offline:return [.listen,.search]
+        case .failed:return [.puzzle,.concern]
+        case .pending:return []
+        }
+    }
+    var icon:String {
+        ["heart.fill","zzz","hand.wave.fill","keyboard","lightbulb.fill","ellipsis","bubble.left","sparkles","star.fill","ear","magnifyingglass","puzzlepiece.fill","exclamationmark"][rawValue]
+    }
+    var tint:Color {
+        switch self {
+        case .wink,.wave:return .pink
+        case .stars,.cheer,.idea:return .yellow
+        case .concern,.puzzle:return .orange
+        default:return .cyan
+        }
+    }
+}
+
+private struct ReactionFace:View {
+    let kind:Reaction
+    let phase:Int
+    let still:Bool
+    private var beat:Int {still ? 2:phase}
+    private var pose:(x:CGFloat,y:CGFloat,tilt:Double) {
+        guard !still else{return (0,0,0)}
+        let n:CGFloat=[0,0,1,-1,1,0][beat]
+        let lift:CGFloat=[0,0,1,0.7,0.4,0][beat]
+        switch kind {
+        case .wave:return (0,-lift,Double(n)*10)
+        case .wink:return (0,-lift,-10*Double(lift))
+        case .yawn:return (0,2*lift,8*Double(lift))
+        case .typing:return (0,n,0)
+        case .idea:return (0,-2*lift,0)
+        case .scan,.search:return (2*n,0,0)
+        case .ponder,.listen:return (-lift,0,-13*Double(lift))
+        case .stars,.cheer:return (0,-2*n,Double(n)*5)
+        case .puzzle:return (0,0,Double(n)*12)
+        case .concern:return (n,1,0)
+        }
+    }
+    var body:some View {
+        let happy = [.wave,.stars,.cheer,.wink,.idea].contains(kind)
+        let round = [.yawn,.idea,.search,.puzzle].contains(kind)
+        let down = kind == .concern || kind == .puzzle
+        let below = kind == .typing
+        ZStack {
+            HStack(spacing:4) {
+                ForEach(0..<2,id:\.self){i in
+                    let closed = (kind == .wink && i==0 && beat==2) || (kind == .yawn && beat<4) || (kind == .cheer && beat==3)
+                    if kind == .stars && beat != 1 && beat != 5 {
+                        Image(systemName:"star.fill").font(.system(size:6)).foregroundStyle(.yellow)
+                    } else {
+                        Capsule().frame(width:closed ? 4.5:2.8,height:closed ? 1.4:3.8)
+                            .rotationEffect(.degrees(down ? (i==0 ? 20:-20):0))
+                    }
+                }
+            }
+            if round {
+                Circle().stroke(lineWidth:1.3).frame(width:kind == .yawn && beat==3 ? 5:3).offset(y:6)
+            } else {
+                Path { p in
+                    p.move(to:CGPoint(x:8.5,y:13))
+                    p.addQuadCurve(to:CGPoint(x:15.5,y:13),control:CGPoint(x:12,y:happy ? 18:down ? 10:13))
+                }.stroke(style:StrokeStyle(lineWidth:1.4,lineCap:.round)).frame(width:24,height:16)
+            }
+        }.foregroundStyle(ChatAppearance.ink)
+        .rotationEffect(.degrees(pose.tilt)).offset(x:pose.x,y:pose.y-(below ? 4:0))
+        .overlay {
+            Image(systemName:kind.icon).font(.system(size:below ? 10:8,weight:.bold))
+                .foregroundStyle(kind.tint)
+                .scaleEffect(beat==1 ? 0.5:beat==5 ? 0.65:1)
+                .rotationEffect(.degrees(kind == .wave ? pose.tilt * -2.5:0))
+                .offset(x:below ? 0:kind == .scan ? pose.x:5,
+                        y:below ? 10:beat==1 ? -7:beat==4 ? -12:-10)
+                .opacity(beat==5 ? 0.2:1)
+        }
+        .frame(width:24,height:36)
+        .animation(still ? nil:.easeInOut(duration:0.105),value:phase)
+        .allowsHitTesting(false)
+    }
+}

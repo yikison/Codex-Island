@@ -9,9 +9,9 @@
 	<key>CFBundleName</key>
 	<string>Codex 灵动岛</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.29.6</string>
+	<string>0.29.7</string>
 	<key>CFBundleVersion</key>
-	<string>173</string>
+	<string>174</string>
 	<key>CodexIslandChecks</key>
 	<false/>
 	<key>LSMinimumSystemVersion</key>
@@ -22,5 +22,15 @@
 	<string>仅在你点击麦克风后，用于灵动岛语音输入。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>将语音转为草稿；仅使用设备本地识别。</string>
+	<key>SUEnableAutomaticChecks</key>
+	<false/>
+	<key>SUAutomaticallyUpdate</key>
+	<false/>
+	<key>SUFeedURL</key>
+	<string>https://github.com/yikison/Codex-Island/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>kjD8kfOt1p3FpYAiUnDAddAAcGzmdA6ibPdb9C1rcEk=</string>
+	<key>SUScheduledCheckInterval</key>
+	<integer>21600</integer>
 </dict>
 </plist>

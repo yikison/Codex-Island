@@ -3,6 +3,7 @@ import SwiftUI
 import Combine
 
 struct QuotaSettingsButton:View {
+    let compact:Bool
     @State private var showing=false
     @AppStorage("islandBadgeHidden") private var hidden=false
     @AppStorage("islandQuotaVisible") private var inside=false
@@ -12,7 +13,12 @@ struct QuotaSettingsButton:View {
     @AppStorage("islandQuotaColor") private var color="mint"
     var body:some View {
         Button { showing.toggle() } label:{
-            Image(systemName:"slider.horizontal.3").frame(width:23,height:28).contentShape(Rectangle())
+            HStack(spacing:4) {
+                if !compact {Image(systemName:"slider.horizontal.3")}
+                Text("自定义")
+            }.font(.system(size:11,weight:.semibold)).fixedSize()
+                .padding(.horizontal,compact ? 4:9).frame(height:26)
+                .background(ChatAppearance.quietControl,in:Capsule())
         }.buttonStyle(IslandHoverStyle()).help("灵动岛与额度环").accessibilityLabel("灵动岛与额度环")
         .popover(isPresented:$showing,arrowEdge:.bottom){
             VStack(alignment:.leading,spacing:12) {
@@ -49,13 +55,16 @@ private struct QuotaDisplay:View {
     }
 }
 private final class QuotaHost:NSHostingView<QuotaDisplay>{
+    override func acceptsFirstMouse(for event:NSEvent?)->Bool{true}
+    override func resetCursorRects(){if !rootView.card {addCursorRect(bounds,cursor:.pointingHand)}}
     var open:(()->Void)?
     override func rightMouseDown(with event:NSEvent){if let menu {NSMenu.popUpContextMenu(menu,with:event,for:self)}}
     override func mouseDown(with event:NSEvent){
-        if rootView.card { window?.performDrag(with:event) } else {rightMouseDown(with:event)}
+        if rootView.card { window?.performDrag(with:event) } else {open?()}
     }
 }
 final class QuotaSurfaces:NSObject {
+    private let details=NSPopover()
     private let ring=NSPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     private let card=NSPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     private var recovery:NSStatusItem?
@@ -97,7 +106,18 @@ final class QuotaSurfaces:NSObject {
             p.level=large ? NSWindow.Level(rawValue:Int(CGWindowLevelForKey(.desktopIconWindow))+1):.statusBar
             p.collectionBehavior=large ? [.canJoinAllSpaces,.stationary,.ignoresCycle]:IslandPanel.overlayBehavior
             let host=QuotaHost(rootView:QuotaDisplay(snapshot:nil,card:large))
-            host.sizingOptions=[];host.open=open;p.contentView=host
+            host.sizingOptions=[];p.contentView=host
+            if !large {
+                details.behavior = .transient
+                details.animates=false
+                host.open={ [weak self,weak store,weak host] in
+                    guard let self,let store,let host else{return}
+                    if self.details.isShown {self.details.performClose(nil);return}
+                    self.details.contentViewController=NSHostingController(rootView:RingDetails(store:store){[weak self] in self?.details.performClose(nil)})
+                    self.details.show(relativeTo:host.bounds,of:host,preferredEdge:.minY)
+                    store.refreshQuota()
+                }
+            }
             if large {
                 p.setFrame(NSRect(x:60,y:100,width:174,height:174),display:false)
                 _=p.setFrameUsingName("IslandQuotaDesktop")
@@ -137,7 +157,7 @@ final class QuotaSurfaces:NSObject {
         } else if !hidden,let item=recovery {NSStatusBar.system.removeStatusItem(item);recovery=nil}
         let w:CGFloat=previous[3] ? 52:26
         ring.setFrame(NSRect(x:frame.minX-w-5,y:frame.maxY-26,width:w,height:26),display:false)
-        if previous[1] {ring.orderFrontRegardless()}else{ring.orderOut(nil)}
+        if previous[1] {ring.orderFrontRegardless()}else{details.performClose(nil);ring.orderOut(nil)}
         if previous[2] {card.orderFrontRegardless()}else{card.orderOut(nil)}
     }
 }
