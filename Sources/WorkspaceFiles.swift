@@ -105,7 +105,7 @@ struct WorkspaceFiles:View {
                 Button("选择文件夹",action:chooseFolder).buttonStyle(.bordered).controlSize(.small)
             }
             if root != nil,searching {
-                TextField("按文件名或相对路径搜索",text:$query,prompt:Text("按文件名或相对路径搜索").foregroundStyle(ChatAppearance.secondaryInk))
+                TextField("按文件名或相对路径搜索",text:$query,prompt:Text("按文件名或相对路径搜索").foregroundColor(ChatAppearance.secondaryInk))
                     .textFieldStyle(.roundedBorder).focused($searchFocused)
                     .accessibilityIdentifier("island-workspace-file-query")
             }
@@ -134,7 +134,7 @@ struct WorkspaceFiles:View {
             Spacer(minLength:0)
         }
         .padding(12).font(.system(size:12))
-        .onChange(of:searching,initial:true){_,value in if value {searchFocused=true}}
+        .islandChange(of:searching,initial:true){_,value in if value {searchFocused=true}}
         .task(id:FileRequest(folder:current,query:searching ? trimmed:"",search:searching)) {
             files=[];truncated=false;error=nil;loading=false
             guard let current,!(searching && trimmed.isEmpty) else{return}

@@ -2,6 +2,8 @@ import AppKit
 import SwiftUI
 
 struct IslandReleaseNotes {
+    static let current = IslandReleaseNotes()
+
     struct Entry: Decodable, Identifiable {
         let version: String
         let title: String
@@ -37,6 +39,25 @@ struct IslandReleaseNotes {
     }
 }
 
+struct ReleaseSummary: View {
+    static let height: CGFloat = 30
+    let title: String
+    let dismiss: () -> Void
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "sparkles").foregroundStyle(Color.accentColor).accessibilityHidden(true)
+            Text("本次更新").fontWeight(.semibold)
+            Text(title).lineLimit(1).truncationMode(.tail).help(title)
+            Spacer(minLength: 4)
+            Button("知道了", action: dismiss)
+                .buttonStyle(.plain).fontWeight(.medium).padding(.vertical, 6)
+                .accessibilityLabel("收起本次更新")
+        }.font(.system(size: 12)).padding(.horizontal, 14)
+            .frame(height: Self.height).background(Color.accentColor.opacity(0.075))
+    }
+}
+
 // Use the same transient AppKit popover as the model control. The button
 // deliberately leaves the existing editor (or terminal) as first responder.
 struct ReleaseNotesButton: NSViewRepresentable {
@@ -44,6 +65,8 @@ struct ReleaseNotesButton: NSViewRepresentable {
     @ObservedObject var updater = AppUpdater.shared
     var expanded: Bool
     var compact: Bool
+    var unread: Bool
+    var onRead: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     func makeCoordinator() -> Presenter { Presenter() }
@@ -54,19 +77,24 @@ struct ReleaseNotesButton: NSViewRepresentable {
         button.setAccessibilityIdentifier(Self.identifier.rawValue)
         button.isBordered = false
         button.refusesFirstResponder = true
-        button.font = .systemFont(ofSize: 11)
+        button.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
         return button
     }
 
     func updateNSView(_ button: NSButton, context: Context) {
-        let available = updater.release != nil
-        let label = updater.release.map { "更新日志，发现新版本 " + $0.version } ?? "更新日志"
+        let version = IslandReleaseNotes.current.version
+        let label = "关于灵动岛 · 版本 " + version + " · 更新日志"
+        button.title = (compact ? "v" : "关于 ") + version
+        button.contentTintColor = ChatAppearance.inkColor
         button.toolTip = label
-        button.setAccessibilityLabel(label)
-        button.image = NSImage(systemSymbolName: available ? "arrow.down.circle.fill" : "doc.text", accessibilityDescription: nil)
-        button.contentTintColor = available ? .systemRed : ChatAppearance.secondaryColor
-        button.title = compact ? "" : (available ? "有新版" : "更新日志")
-        button.imagePosition = compact ? .imageOnly : .imageLeading
+        button.setAccessibilityLabel(label + (unread ? "，本次更新未读" : ""))
+        if let latest = updater.release {
+            button.title = compact ? "↓ " + version : version + " 有新版"
+            button.contentTintColor = .systemRed
+            button.toolTip = label + " · 有新版 " + latest.version
+            button.setAccessibilityLabel(button.toolTip)
+        }
+        context.coordinator.onRead = onRead
         context.coordinator.popover.animates = !reduceMotion
         if !expanded { context.coordinator.popover.close() }
     }
@@ -77,6 +105,9 @@ struct ReleaseNotesButton: NSViewRepresentable {
 
     final class Presenter: NSObject, NSPopoverDelegate {
         let popover = NSPopover()
+        var onRead: (() -> Void)?
+        func popoverDidShow(_ notification: Notification) { onRead?() }
+
         private weak var anchor: NSButton?
         private weak var responder: NSView?
 
@@ -91,12 +122,12 @@ struct ReleaseNotesButton: NSViewRepresentable {
             guard let window = button.window, window.isVisible else { return }
             anchor = button
             responder = window.firstResponder as? NSView
-            let view = ReleaseNotesView(notes: IslandReleaseNotes()) { [weak self] in
+            let view = ReleaseNotesView(notes: .current) { [weak self] in
                 self?.popover.performClose(nil)
             }
             popover.contentViewController = NSHostingController(rootView: view)
             let available = window.screen?.visibleFrame.size ?? window.frame.size
-            popover.contentSize = NSSize(width: min(352, available.width), height: min(356, available.height - 24))
+            popover.contentSize = NSSize(width: min(360, available.width - 16), height: min(420, available.height - 24))
             popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
 
@@ -115,26 +146,35 @@ struct ReleaseNotesButton: NSViewRepresentable {
 
 struct ReleaseNotesView: View {
     @ObservedObject var updater = AppUpdater.shared
+    @State private var history = false
     var notes: IslandReleaseNotes
     var close: () -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
+                Image(systemName: "bubble.left.and.bubble.right.fill")
+                    .font(.system(size: 22)).foregroundStyle(Color.accentColor)
+                    .frame(width: 40, height: 40)
+                    .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 11))
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("更新日志").font(.system(size: 15, weight: .semibold))
+                    Text("关于灵动岛").font(.system(size: 16, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
-                    Text("当前版本 \(notes.version)").font(.system(size: 11))
+                    Text("公开版 · " + notes.version).font(.system(size: 12))
                         .foregroundStyle(ChatAppearance.secondaryInk)
                 }
                 Spacer()
                 Button(action: close) {
-                    Image(systemName: "xmark").font(.system(size: 11, weight: .medium))
-                        .frame(width: 26, height: 26)
-                        .background(ChatAppearance.quietControl, in: RoundedRectangle(cornerRadius: 6))
+                    Image(systemName: "xmark.circle.fill").font(.system(size: 17))
+                        .foregroundStyle(ChatAppearance.secondaryInk).frame(width: 28, height: 28)
                 }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
-                    .accessibilityLabel("关闭更新日志").help("关闭更新日志")
-            }.padding(16)
+                    .accessibilityLabel("关闭关于灵动岛").help("关闭")
+            }.padding(.horizontal, 16).padding(.top, 16)
+            Text("在屏幕顶部与 GPT 聊天、跟进 Codex 任务和确认请求。")
+                .font(.system(size: 12)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 12)
             Divider()
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
@@ -169,13 +209,7 @@ struct ReleaseNotesView: View {
                             .buttonStyle(.borderedProminent).foregroundStyle(.white)
                     }
                     Divider()
-                    if notes.entries.isEmpty {
-                        Text("此版本的更新日志暂时无法读取。")
-                    }
-                    ForEach(notes.entries) { entry in
-                        if entry.id != notes.entries.first?.id { Divider() }
-                        release(entry)
-                    }
+                    installedNotes
                 }.font(.system(size: 12))
                     .frame(maxWidth: .infinity, alignment: .leading).padding(16)
             }.accessibilityLabel("各版本更新")
@@ -189,15 +223,36 @@ struct ReleaseNotesView: View {
             .disabled(updater.checking)
     }
 
-    private func release(_ entry: IslandReleaseNotes.Entry) -> some View {
+    private var installedNotes: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let latest = notes.entries.first {
+                release(latest, current: true)
+                if notes.entries.count > 1 {
+                    Divider()
+                    DisclosureGroup("历史版本", isExpanded: $history) {
+                        LazyVStack(alignment: .leading, spacing: 14) {
+                            ForEach(notes.entries.dropFirst()) { entry in
+                                release(entry)
+                                Divider()
+                            }
+                        }.padding(.top, 10)
+                    }.font(.system(size: 12, weight: .medium))
+                }
+            } else {
+                Text("此版本的更新日志暂时无法读取。").font(.system(size: 12))
+            }
+        }
+    }
+
+    private func release(_ entry: IslandReleaseNotes.Entry, current: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 7) {
-            Text(entry.version + " · " + entry.title)
+            Text(current ? "本次更新" : entry.version + " · " + entry.title)
                 .font(.system(size: 13, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Text(entry.dateLabel + (entry.publishedAt == nil ? "" : " · 北京时间"))
                 .font(.system(size: 11)).foregroundStyle(ChatAppearance.secondaryInk)
             ForEach(entry.changes.indices, id: \.self) { index in
                 HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text("•").foregroundStyle(ChatAppearance.secondaryInk).accessibilityHidden(true)
+                    Text("•").foregroundStyle(Color.accentColor).accessibilityHidden(true)
                     Text(entry.changes[index]).fixedSize(horizontal: false, vertical: true)
                 }.font(.system(size: 12)).lineSpacing(3)
             }

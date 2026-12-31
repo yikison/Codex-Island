@@ -342,7 +342,7 @@ struct ThreadPermissionButton:View {
                 }.font(.system(size:12)).padding(12).frame(width:260,alignment:.leading)
                 .task(id:thread){load()}
             }
-            .onChange(of:thread){_,_ in shown=false;pending=nil;lookup=UUID()}
+            .islandChange(of:thread){_,_ in shown=false;pending=nil;lookup=UUID()}
     }
 
     private func load() {

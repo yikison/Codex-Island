@@ -95,9 +95,9 @@ struct ModelPickerContent:View {
         }.frame(width:size.width,height:size.height,alignment:.top)
             .font(.system(size:13)).foregroundStyle(ChatAppearance.ink).background(ChatAppearance.canvas)
             .clipped()
-            .onChange(of:session.showingModels){_,_ in resize(size)}
-            .onChange(of:store.effectiveModel?.id){_,_ in session.previewEffort=nil}
-            .onChange(of:store.models){_,_ in resize(size)}
+            .islandChange(of:session.showingModels){_,_ in resize(size)}
+            .islandChange(of:store.effectiveModel?.id){_,_ in session.previewEffort=nil}
+            .islandChange(of:store.models){_,_ in resize(size)}
     }
     private var powerControl:some View {
         VStack(spacing:4){

@@ -132,11 +132,11 @@ struct SidebarProjectList:View {
                     }
                 }.padding(.horizontal,8).padding(.bottom,10)
             }
-            .onChange(of:store.selected) {_,id in
+            .islandChange(of:store.selected) {_,id in
                 defer{selectedFromSidebar=nil}
                 if selectedFromSidebar != id {revealSelection(proxy,projects:projects,recent:recent)}
             }
-            .onChange(of:store.expanded) {_,expanded in
+            .islandChange(of:store.expanded) {_,expanded in
                 if expanded {revealSelection(proxy,projects:projects,recent:recent)}
             }
             .onAppear {if store.expanded {revealSelection(proxy,projects:projects,recent:recent)}}

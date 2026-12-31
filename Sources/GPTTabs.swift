@@ -793,7 +793,7 @@ struct IslandGPTPane:View {
                     }
             }
         }.onAppear {plan.restore();tabs.bind(plan.account)}
-        .onChange(of:plan.account?.id){_,_ in tabs.bind(plan.account);deleting=nil;discarding=nil}
+        .islandChange(of:plan.account?.id){_,_ in tabs.bind(plan.account);deleting=nil;discarding=nil}
         .alert("删除这条本机对话和附图？",isPresented:Binding(get:{deleting != nil},set:{if !$0 {deleting=nil}}),presenting:deleting){record in
             Button("取消",role:.cancel){}
             Button("删除",role:.destructive){
@@ -838,7 +838,7 @@ struct IslandGPTPane:View {
             ScrollViewReader { proxy in
                 ScrollView {
                     GPTSidebarList(tabs:tabs,narrow:narrow,deleting:$deleting,collapse:collapse,requestDiscard:{discarding=$0})
-                }.onChange(of:tabs.current.id,initial:true){_,id in proxy.scrollTo(id)}
+                }.islandChange(of:tabs.current.id,initial:true){_,id in proxy.scrollTo(id)}
             }
         }.font(.system(size:12)).lineLimit(1).buttonStyle(IslandHoverStyle()).padding(.horizontal,8).padding(.vertical,10)
             .background(ChatAppearance.sidebar)
@@ -855,7 +855,7 @@ struct IslandGPTPane:View {
                                     select:{tabs.select(page.id)},close:{if tabs.close(page) {collapse()}}).id(page.id)
                             }
                         }
-                    }.onChange(of:tabs.current.id,initial:true){_,id in
+                    }.islandChange(of:tabs.current.id,initial:true){_,id in
                         proxy.scrollTo(id,anchor:.center)
                     }
                 }
@@ -962,7 +962,7 @@ struct GPTSidebarList:View {
                 }
 
             }
-        }.onChange(of:tabs.owner){_,_ in edit=nil;actions=nil;titleEdit=nil;projectName="";recoveryID=nil;projectMessage=""}
+        }.islandChange(of:tabs.owner){_,_ in edit=nil;actions=nil;titleEdit=nil;projectName="";recoveryID=nil;projectMessage=""}
     }
 
     @ViewBuilder private func historyRow(_ record:GPTRecord)->some View {
@@ -1624,12 +1624,12 @@ private struct GPTNativePage:View {
         }.task(id:store.expanded && !page.sending && !projectReadOnly ? page.projectContext.includeEvidence:nil){await inspectProject()}
          .onAppear {focusDraft()}
          .onDisappear {endRecording(preserve:true)}
-         .onChange(of:expanded){_,expanded in if expanded {focusDraft()} else {endRecording(preserve:true)}}
-         .onChange(of:choosingModel){_,choosing in if choosing && requestFocus {requestFocus=false}}
-         .onChange(of:displaySleeping){_,sleeping in if sleeping {endRecording(preserve:true)}}
-         .onChange(of:page.dictating){_,active in if !active {focusDraft()}}
-         .onChange(of:page.sending){_,busy in if !busy {focusDraft()}}
-         .onChange(of:page.selectedHistoryImage){_,_ in focusDraft()}
+         .islandChange(of:expanded){_,expanded in if expanded {focusDraft()} else {endRecording(preserve:true)}}
+         .islandChange(of:choosingModel){_,choosing in if choosing && requestFocus {requestFocus=false}}
+         .islandChange(of:displaySleeping){_,sleeping in if sleeping {endRecording(preserve:true)}}
+         .islandChange(of:page.dictating){_,active in if !active {focusDraft()}}
+         .islandChange(of:page.sending){_,busy in if !busy {focusDraft()}}
+         .islandChange(of:page.selectedHistoryImage){_,_ in focusDraft()}
     }
 
     private func focusDraft() {
@@ -1827,7 +1827,7 @@ private struct GPTAttachmentStrip:View {
                 }
             }.buttonStyle(.plain)
         }.frame(height:46)
-            .onChange(of:page.images.last?.id,initial:true){_,id in
+            .islandChange(of:page.images.last?.id,initial:true){_,id in
                 if let id {proxy.scrollTo(id,anchor:.trailing)}
             }
         }

@@ -116,6 +116,6 @@ struct WorkspacePagePane:View {
                     }
                 }
             }
-        }.padding(9).font(.system(size:12)).onChange(of:pageID){_,_ in preview=false}
+        }.padding(9).font(.system(size:12)).islandChange(of:pageID){_,_ in preview=false}
     }
 }

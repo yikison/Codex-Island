@@ -18,8 +18,8 @@ cp -R Resources "$C/"
 cp ReleaseNotes.json "$C/Resources/"
 cp -R "$T/SwiftTerm_SwiftTerm.bundle" "$C/Resources/"
 chmod 755 "$C/Resources/启用后台直连.command"
-xcrun clang -fobjc-arc -mmacosx-version-min=14.0 -c Sources/DictationAudioTap.m -o "$W/tap.o"
-xcrun swiftc -module-name CodexIsland -import-objc-header Sources/DictationAudioTap.h "$W/tap.o" -Osize -whole-module-optimization -num-threads 2 -swift-version 5 -I "$T/Modules" "$T/libIslandTerminalKit.a" -framework AppKit -framework SwiftUI -framework Speech -framework AVFoundation -framework CoreAudio -framework WebKit -framework PDFKit -lsqlite3 Sources/*.swift AppUpdater.swift -o "$C/MacOS/CodexIsland"
+xcrun clang -fobjc-arc -mmacosx-version-min=13.0 -c Sources/DictationAudioTap.m -o "$W/tap.o"
+xcrun swiftc -target "$(uname -m)-apple-macosx13.0" -module-name CodexIsland -import-objc-header Sources/DictationAudioTap.h "$W/tap.o" -Osize -whole-module-optimization -num-threads 2 -swift-version 5 -I "$T/Modules" "$T/libIslandTerminalKit.a" -framework AppKit -framework SwiftUI -framework Speech -framework AVFoundation -framework CoreAudio -framework WebKit -framework PDFKit -lsqlite3 Sources/*.swift AppUpdater.swift -o "$C/MacOS/CodexIsland"
 xcrun strip -S -x "$C/MacOS/CodexIsland"
 identity=${SIGN_IDENTITY:--}
 if [[ "$identity" != "-" ]]; then
@@ -30,7 +30,7 @@ if [[ "$identity" != "-" ]]; then
   for plist in "$C/Info.plist" "$X/Contents/Info.plist"; do
     plutil -insert PlanSigner -string "$identity" "$plist"
   done
-  xcrun swiftc -O -swift-version 5 -module-name PlanKeychain Sources/PlanKeychain.swift Keychain/main.swift -o "$X/Contents/MacOS/PlanKeychain"
+  xcrun swiftc -target "$(uname -m)-apple-macosx13.0" -O -swift-version 5 -module-name PlanKeychain Sources/PlanKeychain.swift Keychain/main.swift -o "$X/Contents/MacOS/PlanKeychain"
   xcrun strip -S -x "$X/Contents/MacOS/PlanKeychain"
   codesign -f -s "$identity" --timestamp=none "$X"
 fi

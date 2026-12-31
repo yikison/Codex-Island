@@ -100,8 +100,10 @@ struct CompactIslandGeometry:Equatable {
         self.frame=frame;self.controlHeight=controlHeight;self.cameraWidth=cameraWidth
     }
 
-    init(_ placement:CompactIslandPlacement) {
-        self.init(frame:placement.frame,controlHeight:placement.controlHeight,cameraWidth:placement.cameraWidth)
+    init(_ placement:CompactIslandPlacement,quotaVisible:Bool=false) {
+        // Keep the camera centered and reserve a separate slot on each side.
+        let extra:CGFloat = quotaVisible && placement.cameraWidth>0 ? Self.controlWidth:0
+        self.init(frame:placement.frame.insetBy(dx:-extra,dy:0),controlHeight:placement.controlHeight,cameraWidth:placement.cameraWidth)
     }
 
     func displayFrame(hovered:Bool)->NSRect {
@@ -139,7 +141,69 @@ final class PendingMenuState:ObservableObject {
     @Published var paused=true
 }
 
+struct CompactQuotaRing:View {
+    let window:IslandQuotaWindow
+    let fetchedAt:Date
+    @AppStorage("islandQuotaColor") private var palette="mint"
+    @Environment(\.colorScheme) private var scheme
+    private var tint:Color {
+        let light=scheme == .light
+        switch palette {
+        case "sky":return light ? .blue:.cyan
+        case "amber":return light ? Color(red:0.74,green:0.42,blue:0):.yellow
+        case "rose":return light ? .pink:Color(red:1,green:0.52,blue:0.65)
+        case "white":return light ? .black:.white
+        default:return light ? Color(red:0,green:0.52,blue:0.41):.mint
+        }
+    }
+    var inner:IslandQuotaWindow? = nil
+    var scale:CGFloat = 1
+    private var updates:[Date] {
+        let expiry=fetchedAt.addingTimeInterval(181)
+        let resets=[window.resetsAt,inner?.resetsAt].compactMap{$0}.filter{$0.isFinite}
+            .map(Date.init(timeIntervalSince1970:)).filter{$0>fetchedAt && $0<expiry}
+        return [fetchedAt]+resets.sorted()+[expiry]
+    }
+    private func remaining(_ item:IslandQuotaWindow?,at now:Date)->Int? {
+        guard let item,(0...180).contains(now.timeIntervalSince(fetchedAt)),!item.expired(at:now),
+              (0...100).contains(item.usedPercent ?? -1) else{return nil}
+        return item.remaining
+    }
+    private func description(_ item:IslandQuotaWindow,_ value:Int?)->String {
+        item.label+(value.map{"剩余 \($0)%"} ?? "额度暂不可用")
+    }
+    private func ring(_ value:Int?,diameter:CGFloat,color:Color)->some View {
+        ZStack {
+            Circle().stroke(ChatAppearance.ink.opacity(0.16),lineWidth:1.8*scale)
+            if let value,value>0 {
+                Circle().trim(from:0,to:CGFloat(value)/100)
+                    .stroke(color,style:StrokeStyle(lineWidth:1.8*scale,lineCap:.round))
+                    .rotationEffect(.degrees(-90))
+            }
+        }.frame(width:diameter*scale,height:diameter*scale)
+    }
+    var body:some View {
+        TimelineView(.explicit(updates)) { context in
+            let now=max(context.date,Date())
+            let value=remaining(window,at:now)
+            let second=remaining(inner,at:now)
+            let label=description(window,value)+(inner.map{"，"+description($0,second)} ?? "")
+            ZStack {
+                ring(value,diameter:inner == nil ? 18:21,color:tint)
+                if inner != nil {ring(second,diameter:15,color:scheme == .dark ? .white.opacity(0.82):.black.opacity(0.62))}
+                Text(value.map{String($0)} ?? "–")
+                    .font(.system(size:(inner == nil ? 10:8)*scale,weight:.semibold,design:.rounded))
+                    .monospacedDigit().foregroundStyle(ChatAppearance.ink)
+                    .lineLimit(1).minimumScaleFactor(0.68).frame(width:(inner == nil ? 16:12)*scale)
+            }.frame(width:24*scale,height:24*scale)
+                .accessibilityElement(children:.ignore).accessibilityLabel(label).help(label)
+        }
+    }
+}
+
 struct BadgeView:View {
+    @AppStorage("islandQuotaVisible") private var quotaVisible=true
+    @AppStorage("islandQuotaSplit") private var quotaSplit=false
     @ObservedObject var pendingMenu=PendingMenuState()
     @ObservedObject var store:IslandStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -155,6 +219,10 @@ struct BadgeView:View {
         let signalLabel=label+(store.confirmationTrackingNotice.map{"，"+$0} ?? "") +
             (!store.backendReady && signal != .offline ? "，Codex 发送未连接":"")
         let face=store.compactFaceState
+        let fits=geometry.frame.width-geometry.cameraWidth >= CompactIslandGeometry.controlWidth*4
+        let quota=quotaVisible && fits ? store.quota:nil
+        let weekly=quota?.bucket.windows.first{$0.windowDurationMins==10080}
+        let short=quota?.bucket.windows.first{$0.windowDurationMins==300}
         ZStack(alignment:.topLeading) {
                 CompactIslandShape().fill(ChatAppearance.canvas).allowsHitTesting(false)
                 // The entire body opens the full panel. The
@@ -174,7 +242,15 @@ struct BadgeView:View {
                                     .disabled(pendingMenu.paused)
                             }
                         }
-                    Spacer(minLength:0).allowsHitTesting(false)
+                    if geometry.cameraWidth==0 {Spacer(minLength:0).allowsHitTesting(false)}
+                    if let quota,let first=(quotaSplit ? short ?? weekly : weekly ?? short) {
+                        CompactQuotaRing(window:first,fetchedAt:quota.fetchedAt,inner:quotaSplit || weekly == nil ? nil:short).onTapGesture(perform:open)
+                    }
+                    if geometry.cameraWidth>0 {Spacer(minLength:geometry.cameraWidth).allowsHitTesting(false)}
+                    if quotaSplit,let quota,short != nil,let weekly {
+                        CompactQuotaRing(window:weekly,fetchedAt:quota.fetchedAt).onTapGesture(perform:open)
+                    }
+                    if geometry.cameraWidth==0 {Spacer(minLength:0).allowsHitTesting(false)}
                     Button(action:voice) {
                         Group {
                             if store.liveVoiceActive {

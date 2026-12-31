@@ -156,9 +156,9 @@ struct WorkspaceSideChat:View {
             composer.padding(availableHeight<210 ? 4:6).layoutPriority(1)
         }
         .onDisappear {finishDictation()}
-        .onChange(of:store.expanded){_,expanded in if !expanded {finishDictation()}}
-        .onChange(of:store.showingGPT){_,hidden in if hidden {finishDictation();focus=false}}
-        .onChange(of:store.displaySleeping){_,asleep in if asleep {finishDictation()}}
+        .islandChange(of:store.expanded){_,expanded in if !expanded {finishDictation()}}
+        .islandChange(of:store.showingGPT){_,hidden in if hidden {finishDictation();focus=false}}
+        .islandChange(of:store.displaySleeping){_,asleep in if asleep {finishDictation()}}
     }
 
     private var composer:some View {

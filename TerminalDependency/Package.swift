@@ -3,7 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "IslandTerminalKit",
-    platforms: [.macOS(.v14)],
+    platforms: [.macOS(.v13)],
     products: [.library(name: "IslandTerminalKit", type: .static, targets: ["IslandTerminalKit"])],
     dependencies: [
         .package(url: "https://github.com/migueldeicaza/SwiftTerm.git",

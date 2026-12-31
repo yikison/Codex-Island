@@ -70,7 +70,7 @@ struct GPTProjectFilesPane:View {
             .frame(maxWidth:.infinity,maxHeight:.infinity).background(ChatAppearance.canvas)
             .onAppear{if job==nil {reload()}}
             .onDisappear {job?.cancel();job=nil;chooser=nil}
-            .fileImporter(isPresented:$picking,allowedContentTypes:Self.allowed,
+            .projectImporter(isPresented:$picking,allowedContentTypes:Self.allowed,
                           allowsMultipleSelection:chooser?.multiple==true,onCompletion:picked,
                           onCancellation:{picked(.success([]))})
     }
@@ -285,6 +285,19 @@ private enum GPTProjectFilePreview {
                     kCGImageSourceCreateThumbnailWithTransform:true,
                     kCGImageSourceThumbnailMaxPixelSize:1800] as CFDictionary) else{throw invalid}
             return .image(NSImage(cgImage:bitmap,size:NSSize(width:bitmap.width,height:bitmap.height)))
+        }
+    }
+}
+
+private extension View {
+    @ViewBuilder func projectImporter(isPresented: Binding<Bool>, allowedContentTypes: [UTType], allowsMultipleSelection: Bool, onCompletion: @escaping (Result<[URL], Error>) -> Void, onCancellation: @escaping () -> Void) -> some View {
+        if #available(macOS 14, *) {
+            fileImporter(isPresented:isPresented, allowedContentTypes:allowedContentTypes, allowsMultipleSelection:allowsMultipleSelection, onCompletion:onCompletion, onCancellation:onCancellation)
+        } else {
+            fileImporter(isPresented:isPresented, allowedContentTypes:allowedContentTypes, allowsMultipleSelection:allowsMultipleSelection, onCompletion:onCompletion)
+                .onChange(of:isPresented.wrappedValue) { open in
+                    if !open { DispatchQueue.main.async { onCancellation() } }
+                }
         }
     }
 }

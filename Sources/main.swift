@@ -65,6 +65,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     init(store:IslandStore=IslandStore(),layout:IslandLayout=IslandLayout()) {self.store=store;self.layout=layout;super.init()}
     var badge:IslandPanel!;var content:IslandPanel!;var hoverTimer:Timer?;var screen:NSScreen?
     var compactGeometry:CompactIslandGeometry = .single
+    let surfaces=QuotaSurfaces()
     var hoverRegion=NSRect.zero
     var monitor:Any?;var globalMonitor:Any?;var motionMonitor:Any?;var globalMotionMonitor:Any?
     var transitionID=UUID();var closing=false
@@ -115,6 +116,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         // Prevent duplicate instances without adding a launch agent.
         if NSRunningApplication.runningApplications(withBundleIdentifier:"local.mac.codexisland").count>1 {NSApp.terminate(nil);return}
         AppUpdater.shared.start()
+        surfaces.start(store){ [weak self] in self?.expand(activate:true) }
+        surfaces.changed={ [weak self] in self?.ensureVisibility(force:true) }
         badge=panel();badge.hasShadow=false
         content=panel(acceptsKeyboard:true);content.hasShadow=true
         let b=HoverHost(rootView:BadgeView(pendingMenu:pendingMenu,store:store,open:{[weak self] in self?.expand(activate:true)},voice:{[weak self] in self?.openLiveVoice()},revealPending:{[weak self] in self?.revealPendingQuestions()}));b.sizingOptions=[]
@@ -165,7 +168,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         }
         place()
         // Docking describes the saved expanded position, not whether the app is open.
-        badge.orderFrontRegardless()
+        if !surfaces.hidden {badge.orderFrontRegardless()}
         recordVisibility(reason:"launched")
         let timer=Timer(timeInterval:1,repeats:true){[weak self]_ in
             guard let self=self,!self.store.displaySleeping else{return}
@@ -178,6 +181,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         }
         timer.tolerance=0.15
         RunLoop.main.add(timer,forMode:.common);hoverTimer=timer
+        NotificationCenter.default.addObserver(self,selector:#selector(quotaPreferenceChanged),name:UserDefaults.didChangeNotification,object:UserDefaults.standard)
         NotificationCenter.default.addObserver(self,selector:#selector(screenChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         let workspace=NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.activeSpaceDidChangeNotification,NSWorkspace.sessionDidBecomeActiveNotification,NSWorkspace.didWakeNotification,NSWorkspace.screensDidWakeNotification] {
@@ -246,6 +250,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         if !force,Date()<nextVisibilityCheck {return}
         nextVisibilityCheck=Date().addingTimeInterval(1)
         questionPrompt?.synchronize(force:force)
+        if surfaces.hidden && !store.expanded {badge.orderOut(nil);return}
         let target=store.expanded ? content!:badge!
         guard force || NSApp.isHidden || !target.isVisible || !target.isOnActiveSpace else{return}
         if force {place()}
@@ -283,10 +288,19 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         guard let s=screen else{return content.frame}
         return IslandGeometry.docked(size:size,badge:badge.frame,in:usableArea(s))
     }
+    private var quotaEnabled:Bool {UserDefaults.standard.object(forKey:"islandQuotaVisible") as? Bool ?? true}
+    private var priorQuotaVisibility:Bool?
+    @objc private func quotaPreferenceChanged(){
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.priorQuotaVisibility != self.quotaEnabled else{return}
+            self.place()
+        }
+    }
     func place(){
+        priorQuotaVisibility=quotaEnabled
         screen=CompactIslandPlacement.primaryScreen
         guard let s=screen else{return}
-        let geometry=CompactIslandGeometry(.layout(on:s))
+        let geometry=CompactIslandGeometry(.layout(on:s),quotaVisible:quotaEnabled)
         if compactGeometry != geometry {
             compactGeometry=geometry
             if let host=badge.contentView as? HoverHost<BadgeView> {
@@ -295,6 +309,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         }
         let badgeFrame=geometry.displayFrame(hovered:store.compactHovered)
         if badge.frame != badgeFrame {badge.setFrame(badgeFrame,display:badge.isVisible)}
+        surfaces.layout(geometry.frame)
         hoverRegion=geometry.hoverFrame
         let frame:NSRect
         if !layout.saved.docked,let x=layout.saved.x,let y=layout.saved.y {
@@ -395,10 +410,11 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
             self.content.orderOut(nil);self.restoreContentLayer()
             self.store.expanded=false;self.closing=false
             self.badge.setFrame(anchor,display:true)
-            self.badge.orderFrontRegardless();self.recordVisibility(reason:"collapsed")
+            if !self.surfaces.hidden {self.badge.orderFrontRegardless()};self.recordVisibility(reason:"collapsed")
         }
     }
     func updateHover(mouse:NSPoint){
+        guard !surfaces.hidden else{return}
         guard !store.expanded,!closing,!windowTransition.isRunning else{return}
         let inside=IslandGeometry.compactContains(mouse,in:hoverRegion) || IslandGeometry.compactContains(mouse,in:badge.frame)
         if inside {compactLeaveAt=nil;setCompactHover(true)}
@@ -414,7 +430,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         badge?.setFrame(compactGeometry.displayFrame(hovered:hovered),display:true)
     }
     func openTasksAtCompactPoint(_ mouse:NSPoint)->Bool {
-        guard (!store.expanded || closing),compactGeometry.target(at:mouse,hovered:store.compactHovered) == .tasks else{return false}
+        guard !surfaces.hidden,(!store.expanded || closing),compactGeometry.target(at:mouse,hovered:store.compactHovered) == .tasks else{return false}
         expand(activate:true);return true
     }
     func handleCompactMouseDown(_ event:NSEvent)->Bool {

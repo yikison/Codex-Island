@@ -558,13 +558,13 @@ private struct LiveVoiceHistory:View {
                     }.frame(minHeight:size.size.height,alignment:.top)
                     .background(CaptionScrollObserver{following=$0})
                 }
-                .onChange(of:controller.transcript,initial:true) { _, entries in
+                .islandChange(of:controller.transcript,initial:true) { _, entries in
                     guard following,!entries.isEmpty else{return}
                     DispatchQueue.main.async {
                         if following {proxy.scrollTo("live-voice-captions-bottom",anchor:.bottom)}
                     }
                 }
-                .onChange(of:controller.threadID){_,_ in following=true}
+                .islandChange(of:controller.threadID){_,_ in following=true}
             }
         }.id(controller.threadID).accessibilityIdentifier("live-voice-history")
     }

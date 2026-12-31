@@ -48,7 +48,7 @@ struct AttachmentPreview:View {
                     ScrollView([.horizontal,.vertical]){
                         Image(nsImage:image).resizable().scaledToFit()
                             .frame(width:max(1,area.size.width-24)*zoom,height:max(1,area.size.height-24)*zoom).padding(12)
-                    }.defaultScrollAnchor(.center).background(ChatAppearance.quietControl)
+                    }.centerPreview().background(ChatAppearance.quietControl)
                 } else {
                     Group{if loader.failed {Text("图片暂时无法读取").font(.system(size:12)).foregroundStyle(.secondary)} else {ProgressView().controlSize(.small)}}
                         .frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -57,5 +57,11 @@ struct AttachmentPreview:View {
         }.background(ChatAppearance.canvas).clipShape(RoundedRectangle(cornerRadius:18)).overlay(RoundedRectangle(cornerRadius:18).stroke(ChatAppearance.cardBorder,lineWidth:0.7))
             .accessibilityIdentifier("island-image-preview")
             .onAppear{loader.load(attachment.path)}
+    }
+}
+
+private extension View {
+    @ViewBuilder func centerPreview() -> some View {
+        if #available(macOS 14, *) { defaultScrollAnchor(.center) } else { self }
     }
 }

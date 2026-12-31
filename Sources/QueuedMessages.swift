@@ -98,6 +98,6 @@ struct QueuedMessageList:View {
                 }
             }
         }.background(ChatAppearance.quietControl).clipShape(RoundedRectangle(cornerRadius:11)).accessibilityIdentifier("island-message-queue")
-            .onChange(of:store.expanded){_,expanded in if !expanded {store.queuePreviewID=nil}}
+            .islandChange(of:store.expanded){_,expanded in if !expanded {store.queuePreviewID=nil}}
     }
 }

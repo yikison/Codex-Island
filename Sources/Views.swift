@@ -68,7 +68,7 @@ private struct GPTReplyCount:View {
         HeaderActivity(count:replies.count,label:"回复中",detail:"灵动岛当前 GPT 账号 · 包含后台和已收起的对话")
             .accessibilityIdentifier("island-gpt-active-count")
             // Reopening a record can replace its session without changing its UUID.
-            .onChange(of:pages.map { ObjectIdentifier($0) },initial:true) { _,_ in
+            .islandChange(of:pages.map { ObjectIdentifier($0) },initial:true) { _,_ in
                 replies.observe(pages)
             }
     }
@@ -152,10 +152,10 @@ struct IslandView:View {
         Group {
             if store.expanded || hasOpened {expandedBody}
             else {Color.clear}
-        }.onChange(of:store.expanded){_,expanded in
+        }.islandChange(of:store.expanded){_,expanded in
             if expanded {hasOpened=true;store.updateSideActivityWatches()}
             if !expanded {choosingChatDestination=false;preserveVoice();store.queuePreviewID=nil}
-        }.onChange(of:store.showingGPT){_,showing in
+        }.islandChange(of:store.showingGPT){_,showing in
             store.previewImage=nil
             if showing {
                 if voiceThreadID != nil {preserveVoice()}
@@ -210,9 +210,15 @@ struct IslandView:View {
         return store.current?.id
     }
 
+    @AppStorage("island.public.about.seenVersion") private var seenVersion = ""
+    private var showChanges: Bool {
+        seenVersion != IslandReleaseNotes.current.version && !IslandReleaseNotes.current.entries.isEmpty
+    }
+    private func markChangesRead() { seenVersion = IslandReleaseNotes.current.version }
+
     private var expandedBody:some View {
         GeometryReader{viewport in
-            let plan=WorkspaceLayoutPlan(width:viewport.size.width,height:viewport.size.height,
+            let plan=WorkspaceLayoutPlan(width:viewport.size.width,height:viewport.size.height - (showChanges ? ReleaseSummary.height : 0),
                                          preferredSidebar:layout.showsSidebar ? layout.sidebarWidth(in:viewport.size.width)+1:0,
                                          preferredWorkspace:workspaceWidth,workspace:workspaceTab != nil)
             expandedSurface(size:viewport.size,plan:plan)
@@ -256,6 +262,9 @@ struct IslandView:View {
     private func workspaceSurface(size:CGSize,plan:WorkspaceLayoutPlan)->some View {
             VStack(spacing:0){
                 header(width:size.width)
+                if showChanges, let entry = IslandReleaseNotes.current.entries.first {
+                    ReleaseSummary(title:entry.title, dismiss:markChangesRead)
+                }
                 Rectangle().fill(stroke).frame(height:1)
                 ZStack {
                     // Preserve scroll position, side tabs and partially written messages.
@@ -271,7 +280,7 @@ struct IslandView:View {
                         IslandGPTPane(tabs:gpt,store:store,expanded:store.expanded,choosingModel:store.choosingModel,
                                       displaySleeping:store.displaySleeping,collapse:closeWindow)
                             .environment(\.gptReadingPositions,gptPositions)
-                            .frame(width:size.width,height:max(1,size.height-35))
+                            .frame(width:size.width,height:max(1,size.height-35-(showChanges ? ReleaseSummary.height : 0)))
                             .background(ChatAppearance.canvas)
                     }
                 }
@@ -286,10 +295,10 @@ struct IslandView:View {
                     }
                 }
                 .popover(isPresented:Binding(get:{store.choosingConnection},set:{store.choosingConnection=$0})){ConnectionSetupView(store:store)}
-                .onChange(of:store.selected){_,_ in preserveVoice();store.previewImage=nil}
-                .onChange(of:gpt.current.id){_,_ in if store.showingGPT {store.previewImage=nil}}
-                .onChange(of:store.displaySleeping){_,sleeping in if sleeping {preserveVoice()};store.updateSideActivityWatches()}
-                .onChange(of:tabs.group(workspaceOwner).tabs.compactMap(\.thread)){_,_ in store.updateSideActivityWatches()}
+                .islandChange(of:store.selected){_,_ in preserveVoice();store.previewImage=nil}
+                .islandChange(of:gpt.current.id){_,_ in if store.showingGPT {store.previewImage=nil}}
+                .islandChange(of:store.displaySleeping){_,sleeping in if sleeping {preserveVoice()};store.updateSideActivityWatches()}
+                .islandChange(of:tabs.group(workspaceOwner).tabs.compactMap(\.thread)){_,_ in store.updateSideActivityWatches()}
     }
 
     private func historyImageAction(_ attachment:ImageAttachment)->(()->Void)? {
@@ -416,7 +425,7 @@ struct IslandView:View {
                         if active==0 && !store.backendReady {Text("未连接").help(store.backendLabel)}
                         else {HeaderActivity(count:active,label:"进行中",detail:store.backendLabel)}
                     }
-                }.frame(width:small ? 54:72,alignment:.leading)
+                }.frame(width:width<520 ? 47:small ? 54:72,alignment:.leading)
                 QuotaHeader(snapshot:store.quota,active:active>0,expanded:store.expanded,
                             error:store.quotaError,compact:width<790,sourceLabel:"Codex",narrow:small).equatable()
                 Spacer(minLength:0)
@@ -435,9 +444,11 @@ struct IslandView:View {
                     .accessibilityLabel("无法读取勿扰状态，自动提醒已暂停")
                     .help("无法读取勿扰状态，自动提醒已暂停。请在 Codex 查看待处理事项。")
             }
-            let compactNotes=width<700
-            ReleaseNotesButton(expanded:store.expanded,compact:compactNotes)
-                .frame(width:compactNotes ? 26:65,height:28)
+            let compactNotes=width<600
+            QuotaSettingsButton()
+            ReleaseNotesButton(expanded:store.expanded,compact:compactNotes,unread:showChanges,onRead:markChangesRead)
+                .frame(width:compactNotes ? 62:90,height:26)
+                .background(showChanges ? Color.accentColor.opacity(0.13) : ChatAppearance.quietControl,in:Capsule())
             Button {
                 if showingGPT {gpt.add()} else {openWorkspace(.launcher)}
             } label:{
@@ -668,4 +679,16 @@ struct IslandView:View {
         }
     }
     private func send(){if !store.showingGPT {store.enqueue()}}
+}
+
+extension View {
+    // Compatibility. Every caller consumes only the new value.
+    @ViewBuilder func islandChange<V: Equatable>(of value: V, initial: Bool = false, perform action: @escaping (V, V) -> Void) -> some View {
+        if #available(macOS 14, *) {
+            onChange(of: value, initial: initial, action)
+        } else {
+            onAppear { if initial { action(value, value) } }
+                .onChange(of: value) { [value] new in action(value, new) }
+        }
+    }
 }

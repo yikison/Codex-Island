@@ -251,7 +251,7 @@ struct QuestionCard:View {
                 }
             }
         }
-        .onChange(of:canFold){_,value in if !value {draft.folded=false}}
+        .islandChange(of:canFold){_,value in if !value {draft.folded=false}}
         .padding(.horizontal,14).padding(.vertical,isFolded ? 8:14)
         .foregroundStyle(ChatAppearance.ink).background(ChatAppearance.canvas).clipShape(RoundedRectangle(cornerRadius:16))
         .overlay(RoundedRectangle(cornerRadius:16).stroke(ChatAppearance.cardBorder,lineWidth:0.8).allowsHitTesting(false))

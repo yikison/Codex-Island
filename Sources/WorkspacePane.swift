@@ -132,8 +132,7 @@ struct WorkspaceLauncher:View {
                     }
                     TextField("",text:$input)
                         .textFieldStyle(.plain).focused($focused).onSubmit(activate)
-                        .onKeyPress(.downArrow){move(1)}
-                        .onKeyPress(.upArrow){move(-1)}
+                        .workspaceArrows(move)
                         .accessibilityLabel("搜索文件或输入网址")
                         .accessibilityIdentifier("island-unified-input")
                 }
@@ -172,7 +171,7 @@ struct WorkspaceLauncher:View {
                 }.frame(maxWidth:.infinity,alignment:.leading)
             }.font(.system(size:11))
         }.padding(7)
-        .onChange(of:focusRevision,initial:true){_,_ in focused=true}
+        .islandChange(of:focusRevision,initial:true){_,_ in focused=true}
         .task(id:Search(root:root,word:query)){
             index=nil;matches=[];truncated=false;error=nil
             guard !query.isEmpty,!explicitWeb,let root else{return}
@@ -189,9 +188,9 @@ struct WorkspaceLauncher:View {
     }
 
     private struct Search:Equatable {let root:URL?;let word:String}
-    private func move(_ by:Int)->KeyPress.Result {
-        guard choices>0 else{return .ignored}
-        index=max(0,min(choices-1,(index ?? (by>0 ? -1:choices))+by));return .handled
+    private func move(_ by:Int)->Bool {
+        guard choices>0 else{return false}
+        index=max(0,min(choices-1,(index ?? (by>0 ? -1:choices))+by));return true
     }
     private func activate(){
         if !explicitWeb,root != nil,finishedSearch != Search(root:root,word:query) {return}
@@ -244,11 +243,25 @@ struct WorkspaceBrowserPane:View {
             }
             WorkspaceWebView(web:browser)
         }.onAppear {address=(browser.location ?? original)?.absoluteString ?? ""}
-            .onChange(of:browser.location){_,url in if let url {address=url.absoluteString;changed(url)}}
+            .islandChange(of:browser.location){_,url in if let url {address=url.absoluteString;changed(url)}}
     }
 
     private func load() {
         guard let url=IslandWebPage.address(address) else{browser.error="请输入有效的 HTTP(S) 网址。";return}
         browser.error=nil;browser.view.load(URLRequest(url:url))
+    }
+}
+
+private extension View {
+    @ViewBuilder func workspaceArrows(_ move: @escaping (Int) -> Bool) -> some View {
+        if #available(macOS 14, *) {
+            onKeyPress(.downArrow) { move(1) ? .handled : .ignored }
+                .onKeyPress(.upArrow) { move(-1) ? .handled : .ignored }
+        } else {
+            onMoveCommand { direction in
+                if direction == .down { _ = move(1) }
+                if direction == .up { _ = move(-1) }
+            }
+        }
     }
 }

@@ -8,7 +8,7 @@ struct WorkspaceSelectionScroll<ID:Hashable,Content:View>:View {
     var body:some View {
         ScrollViewReader { proxy in
             ScrollView(axis) {content()}
-                .onChange(of:selection,initial:true) { _, id in
+                .islandChange(of:selection,initial:true) { _, id in
                     if let id {proxy.scrollTo(id)}
                 }
         }

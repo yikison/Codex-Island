@@ -327,9 +327,9 @@ struct DesktopActivityBadge:View {
                 }
             }.frame(minHeight:18,alignment:.leading)
         }.font(.system(size:compact ? 11:12)).foregroundStyle(ChatAppearance.secondaryInk)
-            .onChange(of:chat.id){_,_ in showProgress=false}
-            .onChange(of:snapshot.turnID){_,_ in showProgress=false}
-            .onChange(of:running){_,active in if !active {showProgress=false}}
+            .islandChange(of:chat.id){_,_ in showProgress=false}
+            .islandChange(of:snapshot.turnID){_,_ in showProgress=false}
+            .islandChange(of:running){_,active in if !active {showProgress=false}}
     }
 
     private func elapsed(_ live:PublicActivity,now:Date)->String {
