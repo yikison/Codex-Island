@@ -402,7 +402,7 @@ final class IslandStore: ObservableObject {
     #else
     var showingGPT:Bool { !previewOnly && chatMode == .gpt }
     #endif
-    @Published var expanded=false
+    @Published var expanded=false {didSet{if oldValue != expanded && !previewOnly && !displaySleeping {scheduleFallbackRefresh();if expanded {requestRefresh()}}}}
     @Published var compactHovered=false
     @Published var displaySleeping=false
     @Published var liveVoiceActive=false {didSet{if !previewOnly {recordChatState()}}}
@@ -495,7 +495,7 @@ final class IslandStore: ObservableObject {
     private var chatIndexRetry:DispatchWorkItem?
     private var refreshDeadline=Date.distantFuture
     private var lastRefresh=Date.distantPast
-    init(previewOnly:Bool=false,outboxFile:OutboxFile=OutboxFile()){self.outboxFile=outboxFile;self.previewOnly=previewOnly;sidebarExpansion=SidebarProjectExpansion(defaults:previewOnly ? nil:.standard);if previewOnly{loadingChats=false;return};if let data=UserDefaults.standard.data(forKey:"permissionRestore.v1"),let saved=try? JSONDecoder().decode([String:PermissionRestore].self,from:data){permissionRestores=saved};showsHistory=UserDefaults.standard.bool(forKey:"sidebarShowsHistory.v2");preferredChatID=UserDefaults.standard.string(forKey:Self.selectionKey) ?? "";models=ModelCatalog.load();serviceTierSelections=UserDefaults.standard.dictionary(forKey:"conversationServiceTiers.v1") as? [String:String] ?? [:];effortSelections=UserDefaults.standard.dictionary(forKey:"conversationEfforts.v1") as? [String:String] ?? [:];if let data=UserDefaults.standard.data(forKey:"conversationModels.v1"),let saved=try? JSONDecoder().decode([String:ModelChoice].self,from:data){modelSelections=saved};loadPendingOutbox(read:outboxFile.load);preservedDrafts=(try? DraftRecoveryFile().load()) ?? [];drafts=UserDefaults.standard.dictionary(forKey:"conversationDrafts") as? [String:String] ?? [:];if let data=UserDefaults.standard.data(forKey:"conversationImageDrafts"),let saved=try? JSONDecoder().decode([String:[ImageAttachment]].self,from:data){imageDrafts=saved};fileMonitor.onQuestionHint={[weak self] in self?.requestRefresh(questionHint:true)};fileMonitor.onChange={[weak self] path in guard let self else{return};self.requestRefresh(urgent:self.confirmationPaths.contains(path),indexOnly:path.hasSuffix(".sqlite") || path.hasSuffix(".sqlite-wal"))};configureBackground();refresh();timer=Timer.scheduledTimer(withTimeInterval:15,repeats:true){[weak self]_ in self?.refresh()};timer?.tolerance=1.5 }
+    init(previewOnly:Bool=false,outboxFile:OutboxFile=OutboxFile()){self.outboxFile=outboxFile;self.previewOnly=previewOnly;sidebarExpansion=SidebarProjectExpansion(defaults:previewOnly ? nil:.standard);if previewOnly{loadingChats=false;return};if let data=UserDefaults.standard.data(forKey:"permissionRestore.v1"),let saved=try? JSONDecoder().decode([String:PermissionRestore].self,from:data){permissionRestores=saved};showsHistory=UserDefaults.standard.bool(forKey:"sidebarShowsHistory.v2");preferredChatID=UserDefaults.standard.string(forKey:Self.selectionKey) ?? "";models=ModelCatalog.load();serviceTierSelections=UserDefaults.standard.dictionary(forKey:"conversationServiceTiers.v1") as? [String:String] ?? [:];effortSelections=UserDefaults.standard.dictionary(forKey:"conversationEfforts.v1") as? [String:String] ?? [:];if let data=UserDefaults.standard.data(forKey:"conversationModels.v1"),let saved=try? JSONDecoder().decode([String:ModelChoice].self,from:data){modelSelections=saved};loadPendingOutbox(read:outboxFile.load);preservedDrafts=(try? DraftRecoveryFile().load()) ?? [];drafts=UserDefaults.standard.dictionary(forKey:"conversationDrafts") as? [String:String] ?? [:];if let data=UserDefaults.standard.data(forKey:"conversationImageDrafts"),let saved=try? JSONDecoder().decode([String:[ImageAttachment]].self,from:data){imageDrafts=saved};fileMonitor.onQuestionHint={[weak self] in self?.requestRefresh(questionHint:true)};fileMonitor.onChange={[weak self] path in guard let self else{return};self.requestRefresh(urgent:self.confirmationPaths.contains(path),indexOnly:path.hasSuffix(".sqlite") || path.hasSuffix(".sqlite-wal"))};configureBackground();refresh();scheduleFallbackRefresh() }
     #if CODEX_ISLAND_CHECKS
     convenience init(previewSidebar:DesktopSidebar){
         self.init(previewOnly:true)
@@ -626,10 +626,22 @@ final class IslandStore: ObservableObject {
         let work=DispatchWorkItem{[weak self] in self?.refresh()};refreshWork=work
         DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:work)
     }
+    // Local file notifications drive ordinary updates. This only catches missed events
+    // and refreshes the quota/connection. No repeating wakeup during screen sleep.
+    private func scheduleFallbackRefresh(){
+        timer?.invalidate();timer=nil
+        guard !previewOnly,!displaySleeping else{return}
+        let interval:TimeInterval = expanded || workingCount>0 || questionCount>0 || sending || creatingChat ? 15:60
+        let alarm=Timer(timeInterval:interval,repeats:false){[weak self] _ in
+            guard let self else{return};self.timer=nil;self.refresh();self.scheduleFallbackRefresh()
+        }
+        alarm.tolerance=interval*0.2
+        RunLoop.main.add(alarm,forMode:.common);timer=alarm
+    }
     func setDisplaySleeping(_ sleeping:Bool){
         guard displaySleeping != sleeping else{return};displaySleeping=sleeping
-        if sleeping {refreshWork?.cancel();refreshWork=nil;fileMonitor.stop();backend.suspend()}
-        else {nextQuotaRead = .distantPast;backend.resumeAfterWake();refresh()}
+        if sleeping {timer?.invalidate();timer=nil;refreshWork?.cancel();refreshWork=nil;fileMonitor.stop();backend.suspend()}
+        else {nextQuotaRead = .distantPast;backend.resumeAfterWake();refresh();scheduleFallbackRefresh()}
     }
     private func watchLocalChanges(){
         let root=FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex")

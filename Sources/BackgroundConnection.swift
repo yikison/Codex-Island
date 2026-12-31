@@ -107,7 +107,7 @@ final class BackgroundConnection {
                         connectionPhase="verifying_shared";report(false,"正在核对 Codex 后台")
                     }
                     recoverVerifiedConnection()
-                    if recovery==nil {scheduleRetry(after:privateDesktopPID==ownerPID ? 2:0.5)}
+                    if recovery==nil {scheduleRetry(after:privateDesktopPID==ownerPID ? 30:0.5)}
                     return
                 }
                 guard let sharedBridge=transportForChecks?.sharedBridge ?? resources?.appendingPathComponent("shared_backend.py") else{return}
@@ -116,7 +116,7 @@ final class BackgroundConnection {
                 let starting=Date().timeIntervalSince(startupAt)<4
                 connectionPhase=starting ? "waiting_for_socket":"desktop_has_no_endpoint"
                 report(false,starting ? "正在等待 Codex 后台":"ChatGPT 当前没有开放连接")
-                scheduleRetry(after:starting ? 0.2:2)
+                scheduleRetry(after:starting ? 0.2:15)
                 return
             }
         }
@@ -185,7 +185,7 @@ final class BackgroundConnection {
                     self.connectionPhase="shared_owner_unverified"
                     self.report(false,"当前 ChatGPT 尚未接入共享后台")
                 }
-                self.scheduleRetry(after:self.privateDesktopPID==owner ? 2:0.5)
+                self.scheduleRetry(after:self.privateDesktopPID==owner ? 30:0.5)
             }
         }}
         do {

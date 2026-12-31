@@ -16,18 +16,18 @@ DMG=1 会额外生成并校验磁盘映像，已有同名文件时不会覆盖�
 
 ## 发布更新
 
-0.29.7 的 CFBundleVersion 为 174。每次发布递增构建号，同步 Info.plist、构建脚本和 ReleaseNotes.json 首条记录，时间用北京时间。
+0.29.8 的 CFBundleVersion 为 185。每次发布递增构建号，同步 Info.plist、构建脚本和 ReleaseNotes.json 首条记录，时间用北京时间。
 
 独立发行前，替换 AppUpdater.swift 中的仓库地址和公钥。将 KEY 指向仓库外的私钥文件。首次用 `umask 077` 后执行 `swift Sign.swift "$KEY"` 生成密钥，离线备份并沿用。更新签名使用 CryptoKit Ed25519，与应用自签名及 Apple 公证分开。
 
 ```sh
-swift Sign.swift "$KEY" 0.29.7 174 Codex-Island-0.29.7-arm64.dmg > update.txt
-swift Sign.swift "$KEY" --notes ReleaseNotes.json 174 > notes.txt
+swift Sign.swift "$KEY" 0.29.8 185 Codex-Island-0.29.8-arm64.dmg > update.txt
+swift Sign.swift "$KEY" --notes ReleaseNotes.json 185 > notes.txt
 ```
 
 两条命令均输出 `Base64(正文).Base64(签名)`。保留 update.txt 的五字段正文（文件名、版本、构建号、字节数、SHA-256 的 Base64 值，按换行分隔），供 0.29.0 校验。第二条取日志首条生成 UTF-8 JSON，包含 version、整数 build、title 和字符串数组 changes。将其输出单独保存为 notes.txt。
 
-将 DMG、update.txt 和签名说明上传至 GitHub Release 草稿 v0.29.7，核对附件和摘要后设为最新正式版。仅推送源码不会触发更新。
+将 DMG、update.txt 和签名说明上传至 GitHub Release 草稿 v0.29.8，核对附件和摘要后设为最新正式版。仅推送源码不会触发更新。
 
 Intel 兼容预览可使用支持 macOS 10.15 部署目标的 Swift 6 工具链运行 `zsh Catalina/build.sh`，产物在 `.build/catalina`。
 
@@ -36,5 +36,5 @@ Intel 兼容预览可使用支持 macOS 10.15 部署目标的 Swift 6 工具链�
 构建脚本下载 Sparkle 2.11.2 的官方二进制包并验证 SHA-256。保留框架的原始嵌套签名和许可文件。签完最终 DMG 后，在仓库根目录运行以下命令，沿用清单密钥。将 appcast.xml 和上述附件一起上传，保持 Latest 地址不变。请在独立安装中验证从旧构建到新构建的退出安装，避免覆盖日用版。
 
 ```sh
-swift Appcast.swift "$KEY" Codex-Island-0.29.7-arm64.dmg ReleaseNotes.json Info.plist > appcast.xml
+swift Appcast.swift "$KEY" Codex-Island-0.29.8-arm64.dmg ReleaseNotes.json Info.plist > appcast.xml
 ```

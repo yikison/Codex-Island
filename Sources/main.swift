@@ -171,17 +171,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         // Docking describes the saved expanded position, not whether the app is open.
         if !surfaces.hidden {badge.orderFrontRegardless()}
         recordVisibility(reason:"launched")
-        let timer=Timer(timeInterval:1,repeats:true){[weak self]_ in
-            guard let self=self,!self.store.displaySleeping else{return}
-            // A SwiftUI resize can replace the hit view before it receives mouseUp.
-            // Recover from the physical button state, without holding the panel open.
-            if self.layout.interacting && NSEvent.pressedMouseButtons & 1 == 0 {self.finishDrag()}
-            self.completionToast?.presentNextIfPossible()
-            self.updateHover(mouse:NSEvent.mouseLocation)
-            self.ensureVisibility()
-        }
-        timer.tolerance=0.15
-        RunLoop.main.add(timer,forMode:.common);hoverTimer=timer
+        startVisibilityWatchdog()
         NotificationCenter.default.addObserver(self,selector:#selector(quotaPreferenceChanged),name:UserDefaults.didChangeNotification,object:UserDefaults.standard)
         NotificationCenter.default.addObserver(self,selector:#selector(screenChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         let workspace=NSWorkspace.shared.notificationCenter
@@ -215,16 +205,43 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         motionMonitor=NSEvent.addLocalMonitorForEvents(matching:[.mouseMoved,.leftMouseDragged]){[weak self] event in self?.pointerMoved();return event}
         globalMotionMonitor=NSEvent.addGlobalMonitorForEvents(matching:.mouseMoved){[weak self] _ in self?.pointerMoved()}
     }
+    // Pointer and workspace events drive the normal UI path. The low-frequency
+    // watchdog only repairs missed notifications; it is canceled while asleep.
+    private func startVisibilityWatchdog(){
+        hoverTimer?.invalidate();hoverTimer=nil
+        guard !store.displaySleeping else{return}
+        let timer=Timer(timeInterval:12,repeats:true){[weak self] _ in
+            guard let self,!self.store.displaySleeping else{return}
+            self.completionToast?.presentNextIfPossible()
+            let mouse=NSEvent.mouseLocation
+            if self.store.compactHovered || self.hoverRegion.contains(mouse) || self.badge.frame.contains(mouse) {self.updateHover(mouse:mouse)}
+            self.ensureVisibility()
+        }
+        timer.tolerance=3;RunLoop.main.add(timer,forMode:.common);hoverTimer=timer
+    }
+    // A missing mouse-up during an active drag needs a fast watchdog, not an
+    // all-day heartbeat. No callback is scheduled while a drag is not active.
+    private var dragRecovery:DispatchWorkItem?
+    private func checkDragRecovery(){
+        dragRecovery?.cancel();dragRecovery=nil
+        guard !store.displaySleeping,layout.interacting else{return}
+        let work=DispatchWorkItem{[weak self] in
+            guard let self,!self.store.displaySleeping,self.layout.interacting else{return}
+            if NSEvent.pressedMouseButtons & 1 == 0 {self.finishDrag()} else {self.checkDragRecovery()}
+        }
+        dragRecovery=work;DispatchQueue.main.asyncAfter(deadline:.now()+0.5,execute:work)
+    }
     func panel(acceptsKeyboard:Bool=false)->IslandPanel{let style:NSWindow.StyleMask=acceptsKeyboard ? [.borderless]:[.borderless,.nonactivatingPanel];let p=IslandPanel(contentRect:.zero,styleMask:style,backing:.buffered,defer:false);p.acceptsMouseMovedEvents=true;p.isOpaque=false;p.backgroundColor = .clear;p.level = .statusBar;p.collectionBehavior=IslandPanel.overlayBehavior;p.hidesOnDeactivate=false;p.isReleasedWhenClosed=false;p.isMovable=false;p.animationBehavior = .none;return p}
     @objc func screenChanged(){transitionID=UUID();windowTransition.cancel();closing=false;restoreContentLayer();dragStart=nil;layout.interacting=false;layout.snapReady=false;place();completionToast?.reposition();ensureVisibility(force:true,reason:"screenChanged")}
     @objc func visibilityContextChanged(){
-        focus.refresh()
+        let wasSleeping=store.displaySleeping
         store.setDisplaySleeping(false)
+        if wasSleeping {focus.start();startVisibilityWatchdog()} else {focus.refresh()}
         // Session/Space notifications can arrive before the desktop transition
         // finishes. Reassert our own window without activating or taking focus.
         DispatchQueue.main.asyncAfter(deadline:.now()+0.2){[weak self] in self?.ensureVisibility(force:true,reason:"desktopContextChanged")}
     }
-    @objc func displaySlept(){if liveVoice?.ongoing==true {liveVoice?.end()};store.setDisplaySleeping(true)}
+    @objc func displaySlept(){hoverTimer?.invalidate();hoverTimer=nil;dragRecovery?.cancel();dragRecovery=nil;focus.suspend();if liveVoice?.ongoing==true {liveVoice?.end()};store.setDisplaySleeping(true)}
     @objc func desktopTerminated(_ notification:Notification){
         guard let desktop=notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               desktop.bundleIdentifier=="com.openai.codex",
@@ -237,8 +254,11 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     }
     func pointerMoved(){
         guard !store.displaySleeping else{return}
+        let mouse=NSEvent.mouseLocation
+        // Ignore unrelated pointer motion outside the compact island.
+        guard store.compactHovered || hoverRegion.contains(mouse) || badge.frame.contains(mouse) else{return}
         let previousLeave=compactLeaveAt
-        updateHover(mouse:NSEvent.mouseLocation)
+        updateHover(mouse:mouse)
         if previousLeave==nil,compactLeaveAt != nil {
             let leftAt=compactLeaveAt
             DispatchQueue.main.asyncAfter(deadline:.now()+0.2){[weak self] in
@@ -323,7 +343,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     func drag(_ kind:IslandDragKind,phase:IslandDragPhase,delta:NSSize){
         if phase == .began {
             dragKind=kind;dragDelta = .zero
-            layout.interacting=true;layout.snapReady=false;dragStart=content.frame
+            layout.interacting=true;layout.snapReady=false;dragStart=content.frame;checkDragRecovery()
             resizeArea=usableArea(containingScreen(content.frame) ?? screen!)
             // Finish any opening morph before changing the native window frame.
             transitionID=UUID();closing=false
@@ -352,7 +372,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         }
         if phase == .ended {
             layout.remember(frame:content.frame)
-            layout.snapReady=false;layout.interacting=false;dragStart=nil;resizeArea=nil;dragKind=nil
+            layout.snapReady=false;layout.interacting=false;dragRecovery?.cancel();dragRecovery=nil;dragStart=nil;resizeArea=nil;dragKind=nil
         }
     }
     func finishDrag(){

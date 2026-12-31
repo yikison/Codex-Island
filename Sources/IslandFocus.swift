@@ -130,6 +130,7 @@ final class IslandFocusMonitor {
     private let watch=LocalFileMonitor()
     private var timer:Timer?
     private var retry=false
+    private var suspended=false
     var readabilityChanged:((Bool)->Void)?
     private var delivered=false
     private(set) var muted=true
@@ -139,7 +140,9 @@ final class IslandFocusMonitor {
         self.folder=folder;self.changed=changed
     }
     deinit {timer?.invalidate()}
+    func suspend(){suspended=true;timer?.invalidate();timer=nil;watch.stop()}
     func start(){
+        suspended=false
         // LocalFileMonitor already delivers on main. Withdraw visible panels
         // in this callback, before another queued presentation can run.
         watch.onChange={ [weak self] _ in self?.refresh() }
@@ -161,6 +164,7 @@ final class IslandFocusMonitor {
         return data
     }
     func refresh(){
+        guard !suspended else{return}
         let records=folder.appendingPathComponent("Assertions.json").path
         let modes=folder.appendingPathComponent("ModeConfigurations.json").path
         watch.update([folder.path,records,modes])
@@ -170,7 +174,7 @@ final class IslandFocusMonitor {
         // A partial write or missing permission is not proof that Focus ended.
         // Retry promptly on partial writes, then back off. Even an indefinite
         // mode needs a recovery path if a watched directory was replaced.
-        let fallback=Date().addingTimeInterval(state == nil && !retry ? 0.5 : 5)
+        let fallback=Date().addingTimeInterval(state == nil ? (!retry ? 0.5 : 5) : 30)
         let next=min(state?.nextChange ?? fallback,fallback)
         // A presentation check must never postpone the existing fallback.
         if timer?.isValid != true || next < (timer?.fireDate ?? .distantFuture) {
@@ -179,6 +183,8 @@ final class IslandFocusMonitor {
                 self?.timer=nil
                 self?.refresh()
             }
+            // Exact scheduled boundaries retain their original accuracy.
+            if next==fallback && state != nil {alarm.tolerance=5}
             RunLoop.main.add(alarm,forMode:.common)
             timer=alarm
         }
