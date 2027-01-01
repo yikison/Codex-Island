@@ -24,11 +24,11 @@ enum ChatAppearance {
     static let secondaryColor=adaptive(0.36,0.73)
     static let tertiaryColor=adaptive(0.41,0.69)
     static let quietColor=adaptive(0.93,0.30)
-    static let assistantColor=adaptive(0.95,0.255)
-    static let userColor=adaptive(NSColor(srgbRed:0,green:0.36,blue:0.76,alpha:1),
-                                 NSColor(srgbRed:0.09,green:0.36,blue:0.68,alpha:1))
-    static let assistantBorderColor=adaptive(0,1,darkAlpha:0.16,lightAlpha:0.11)
-    static let codeBackground=adaptive(0.91,0.17)
+    static let assistantColor=adaptive(0.945,0.255)
+    // Brighter cyan-blue than the old navy; retain >=4.5:1 white-text contrast.
+    static let userColor=adaptive(NSColor(srgbRed:0,green:125.0/255,blue:181.0/255,alpha:1),
+                                 NSColor(srgbRed:14.0/255,green:116.0/255,blue:163.0/255,alpha:1))
+    static let codeBackground=adaptive(0.89,0.18)
     static let tableHeader=adaptive(0.90,0.29)
     static let tableBorder=adaptive(0.77,0.44)
     static let disabledControl=Color(nsColor:adaptive(0.65,0.44))
@@ -39,8 +39,6 @@ enum ChatAppearance {
     static let sidebar=Color(nsColor:adaptive(0.985,0.168))
     static let sidebarSelection=Color(nsColor:adaptive(0.935,0.284))
     static let quietControl=Color(nsColor:quietColor)
-    static let assistant=Color(nsColor:assistantColor)
-    static let assistantBorder=Color(nsColor:assistantBorderColor)
     static let separator=Color(nsColor:adaptive(0,1,darkAlpha:0.13,lightAlpha:0.085))
     static let cardBorder=Color(nsColor:adaptive(0.88,0.37))
     static let composer=Color(nsColor:adaptive(1,0.226))

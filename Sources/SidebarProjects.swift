@@ -216,7 +216,7 @@ struct SidebarProjectList:View {
         } label:{
             HStack(spacing:7) {
                 if let icon {Image(systemName:icon).font(.system(size:11)).frame(width:12)}
-                Text(chat.title.replacingOccurrences(of:"\n",with:" "))
+                Text(chat.displayTitle.replacingOccurrences(of:"\n",with:" "))
                     .font(.system(size:12,weight:selected ? .semibold:.regular))
                     .lineLimit(1).frame(maxWidth:.infinity,alignment:.leading)
                 if active {
@@ -234,7 +234,7 @@ struct SidebarProjectList:View {
                 .foregroundStyle(ChatAppearance.ink).contentShape(Rectangle())
                 .background(selected ? ChatAppearance.sidebarSelection:Color.clear,in:RoundedRectangle(cornerRadius:6))
         }.buttonStyle(.plain)
-            .help(chat.title)
+            .help(chat.displayTitle)
             .accessibilityValue(active ? "进行中":selected ? "已选中":"")
             .accessibilityIdentifier("island-chat-"+chat.id)
             .contextMenu {

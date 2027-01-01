@@ -1,5 +1,23 @@
 import SwiftUI
 
+enum RingResetCountdown {
+    static func fraction(_ window:IslandQuotaWindow,at date:Date)->Double? {
+        guard let remaining=window.timeFraction(at:date),remaining.isFinite else{return nil}
+        return max(0,min(1,remaining))
+    }
+    static func label(_ window:IslandQuotaWindow,at date:Date)->String {
+        guard let reset=window.resetsAt,reset.isFinite else{return "待更新"}
+        let remaining=reset-date.timeIntervalSince1970
+        guard remaining.isFinite,remaining<315360000 else{return "待更新"}
+        guard remaining>0 else{return "等待额度更新"}
+        guard remaining>=60 else{return "不足1分钟"}
+        let total=Int(remaining/60),days=total/1440,hours=(total%1440)/60,mins=total%60
+        if days>0 {return "\(days)天 \(hours)小时 \(mins)分"}
+        if hours>0 {return "\(hours)小时 \(mins)分"}
+        return "\(mins)分钟"
+    }
+}
+
 struct RingDetails:View {
     @ObservedObject var store:IslandStore
     var close:()->Void
@@ -38,6 +56,20 @@ struct RingDetails:View {
                                         }
                                 }.frame(height:6).padding(.vertical,3)
                                 Text(IslandQuotaSnapshot.resetText(w)).font(.caption).foregroundStyle(.secondary).frame(maxWidth:.infinity,alignment:.leading)
+                                HStack(alignment:.firstTextBaseline) {
+                                    Text("剩余时间").fontWeight(.medium)
+                                    Spacer()
+                                    Text(RingResetCountdown.label(w,at:context.date))
+                                        .font(.system(size:14,weight:.semibold)).monospacedDigit()
+                                }.padding(.top,3)
+                                if let fraction=RingResetCountdown.fraction(w,at:context.date) {
+                                    GeometryReader { geo in
+                                        Capsule().fill(Color.white.opacity(0.15))
+                                            .overlay(alignment:.leading){
+                                                Capsule().fill(tint).frame(width:geo.size.width*CGFloat(fraction))
+                                            }
+                                    }.frame(height:6).padding(.vertical,3)
+                                }
                             }
                         }
                     }

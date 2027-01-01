@@ -69,6 +69,8 @@ final class QuotaSurfaces:NSObject {
     private let card=NSPanel(contentRect:.zero,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
     private var recovery:NSStatusItem?
     private var observation:AnyCancellable?
+    private weak var store:IslandStore?
+    private var displayedSnapshot:IslandQuotaSnapshot?
     private var previous:[Bool]=[]
     private var anchor=NSRect.zero
     private let defaults=UserDefaults.standard
@@ -98,6 +100,7 @@ final class QuotaSurfaces:NSObject {
         return menu
     }
     func start(_ store:IslandStore,open:@escaping ()->Void){
+        self.store=store
         defaults.register(defaults:["islandQuotaFloating":true,"islandQuotaVisible":false])
         openIsland=open
         for p in [ring,card] {
@@ -130,23 +133,27 @@ final class QuotaSurfaces:NSObject {
             }
         }
         observation=store.$quota.removeDuplicates().sink{[weak self] snapshot in
-            guard let self else{return}
-            for p in [self.ring,self.card] {
-                (p.contentView as? QuotaHost)?.rootView=QuotaDisplay(snapshot:snapshot,card:p===self.card)
-            }
+            guard let self,self.store?.displaySleeping != true else{return}
+            self.presentSnapshot(snapshot)
         }
         NotificationCenter.default.addObserver(self,selector:#selector(refresh),name:UserDefaults.didChangeNotification,object:defaults)
+    }
+    private func presentSnapshot(_ snapshot:IslandQuotaSnapshot?){
+        guard displayedSnapshot != snapshot else{return}
+        displayedSnapshot=snapshot
+        for panel in [ring,card] {(panel.contentView as? QuotaHost)?.rootView=QuotaDisplay(snapshot:snapshot,card:panel===card)}
     }
     @objc private func restore(){defaults.set(false,forKey:"islandBadgeHidden")}
     @objc private func refresh(){
         DispatchQueue.main.async { [weak self] in
-            guard let self,self.previous != self.flags else{return}
+            guard let self,self.store?.displaySleeping != true,self.previous != self.flags else{return}
             self.layout(self.anchor);self.changed?()
         }
     }
     private var flags:[Bool] { [hidden,defaults.bool(forKey:"islandQuotaFloating"),defaults.bool(forKey:"islandQuotaDesktop"),defaults.bool(forKey:"islandQuotaSplit")] }
     func layout(_ frame:NSRect){
-        guard !frame.isEmpty else{return}
+        guard store?.displaySleeping != true,!frame.isEmpty else{return}
+        if let store {presentSnapshot(store.quota)}
         if previous != flags {ring.contentView?.menu=ringMenu();card.contentView?.menu=ringMenu()}
         anchor=frame;previous=flags
         if hidden,recovery==nil {

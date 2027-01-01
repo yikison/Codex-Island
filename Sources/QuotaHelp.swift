@@ -8,6 +8,7 @@ struct QuotaControls: View {
     @Binding var color: String
     var island: Binding<Bool>? = nil
     var unavailable = false
+    @AppStorage("islandContinuousWorkingAnimation") private var continuousWorkingAnimation=false
 
     var body: some View {
         VStack(alignment:.leading, spacing:12) {
@@ -22,6 +23,10 @@ struct QuotaControls: View {
             }
             row("岛内额度环","收起时显示在岛内") {
                 Toggle("岛内额度环",isOn:$inside).labelsHidden().disabled(island?.wrappedValue == false)
+            }
+
+            row("工作时持续动画","默认关闭省电；悬停和点招呼仍有动画") {
+                Toggle("工作时持续动画",isOn:$continuousWorkingAnimation).labelsHidden()
             }
             row("桌面额度卡片","拖动右下角调整大小") {
                 Toggle("桌面额度卡片",isOn:$desktop).labelsHidden().disabled(unavailable)

@@ -279,7 +279,7 @@ struct NativeTranscript:NSViewRepresentable {
             imageSizes=imageSizes.filter{paths.contains($0.key)}
             for path in paths where switched || refreshed.contains(path) || imageSizes[path]==nil {
                 if let image=cache.cachedImage(path),image.size.width>0,image.size.height>0 {
-                    imageSizes[path]=MessageImages.scaledSize(image.size)
+                    imageSizes[path]=MessageImageGeometry.scaledSize(image.size)
                 }
             }
             let resized=Set(paths.filter{oldSizes[$0] != imageSizes[$0]})
@@ -514,6 +514,7 @@ private final class NativeTranscriptCell:NSTableCellView {
 // selection, links and the same TextKit renderer used for cached measurement.
 private final class NativeMessageCell:NSTableCellView {
     private let bubble=NativeFlippedView()
+    private let surface=NativeFlippedView()
     private let text=TranscriptTextView(frame:.zero)
     private var images:NSScrollView?
     private var status:NSView?
@@ -525,12 +526,11 @@ private final class NativeMessageCell:NSTableCellView {
     private var editAction:(()->Void)?
     private var representedID:String?
     private var isUser=false
-    private var plainReply=false
     override var isFlipped:Bool {true}
     override init(frame:NSRect){
         super.init(frame:frame)
-        bubble.wantsLayer=true;bubble.layer?.cornerRadius=14;bubble.layer?.cornerCurve = .continuous
-        addSubview(bubble);text.configure();bubble.addSubview(text)
+        bubble.wantsLayer=true;surface.wantsLayer=true;surface.layer?.cornerRadius=18;surface.layer?.cornerCurve = .continuous
+        addSubview(bubble);bubble.addSubview(surface);text.configure();bubble.addSubview(text)
     }
     required init?(coder:NSCoder){fatalError("init(coder:) is not used")}
     func setEditAction(_ action:(()->Void)?) {
@@ -576,9 +576,10 @@ private final class NativeMessageCell:NSTableCellView {
     func update(line:ChatLine,pending:PendingMessage?,layout:TranscriptMessageLayout,rowWidth:CGFloat,top:CGFloat,selection:TranscriptSelectionGroup,conversationID:String,index:Int,preview:@escaping(ImageAttachment)->Void,retry:@escaping(String)->Void,plainReplies:Bool=false){
         self.preview=preview;self.retry=retry;paths=line.imagePaths
         let user=line.role=="user",width=layout.contentWidth+MessageBubble.padding*2
-        plainReply=plainReplies && !user
+        // Both providers use real message bubbles. Keep the GPT reading-position
+        // behavior (plainReplies) independent of the visual bubble style.
         text.keepsScrollPositionOnResize = plainReplies
-        bubble.frame=NSRect(x:12+(user ? rowWidth-width:plainReply ? -MessageBubble.padding:0),y:top,width:width,height:layout.height)
+        bubble.frame=NSRect(x:12+(user ? rowWidth-width:0),y:top,width:width,height:layout.height)
         isUser=user;updateBubbleAppearance()
         if representedID != line.id || text.conversationID != conversationID {
             if text.selectedRange().length>0 {text.selectionGroup?.clear()}
@@ -590,7 +591,10 @@ private final class NativeMessageCell:NSTableCellView {
         text.apply(textLayout)
         text.isHidden=layout.displayText.isEmpty
         images?.removeFromSuperview();images=nil;status?.removeFromSuperview();status=nil
-        var y=MessageBubble.padding
+        var y=paths.isEmpty ? MessageBubble.padding:0
+        var surfaceTop:CGFloat=0
+        let surfaceWidth=layout.textContentWidth+MessageBubble.padding*2
+        let surfaceX=user ? width-surfaceWidth:0
         if !paths.isEmpty {
             let scroll=NSScrollView(),document=NativeFlippedView()
             scroll.drawsBackground=false;scroll.contentView.drawsBackground=false;scroll.borderType = .noBorder
@@ -600,37 +604,50 @@ private final class NativeMessageCell:NSTableCellView {
             var x:CGFloat=0,height:CGFloat=0
             for (index,path) in paths.enumerated(){
                 let image=ImageAttachment.thumbnail(path)
-                let size=MessageImages.thumbnailSize(image),button=NSButton()
+                let size=MessageImageGeometry.thumbnailSize(image),button=NSButton()
                 height=max(height,size.height)
                 button.frame=NSRect(x:x,y:0,width:size.width,height:size.height)
                 button.isBordered=false;button.focusRingType = .none;button.setButtonType(.momentaryChange)
                 button.imageScaling = .scaleProportionallyUpOrDown
                 if let image {button.image=image;button.imagePosition = .imageOnly}
-                else {button.image=NSImage(systemSymbolName:"photo",accessibilityDescription:nil);button.title=ImageThumbnailStore.shared.isLoading(path) ? "正在加载图片":"图片暂不可用";button.font = .systemFont(ofSize:10);button.contentTintColor=user ? .white:.secondaryLabelColor;button.imagePosition = .imageAbove}
-                button.wantsLayer=true;button.layer?.cornerRadius=8;button.layer?.masksToBounds=true
+                else {
+                    // A symbol scaled like a real thumbnail fills the entire
+                    // button and hides its status label. Keep the placeholder
+                    // symbol at text-icon size so its explanation remains visible.
+                    button.image=NSImage(systemSymbolName:"photo",accessibilityDescription:nil)?.withSymbolConfiguration(.init(pointSize:18,weight:.regular))
+                    button.imageScaling = .scaleNone
+                    button.title=ImageThumbnailStore.shared.isLoading(path) ? "正在加载图片":"图片暂不可用"
+                    button.font = .systemFont(ofSize:10);button.contentTintColor=ChatAppearance.secondaryColor;button.imagePosition = .imageAbove
+                }
+                button.wantsLayer=true;button.layer?.cornerRadius=11;button.layer?.masksToBounds=true
+                if image==nil {button.layer?.backgroundColor=ChatAppearance.resolved(ChatAppearance.assistantColor,in:effectiveAppearance)}
                 button.target=self;button.action=#selector(openImage(_:));button.tag=index
                 button.toolTip="点开查看图片";button.setAccessibilityLabel("查看图片 \(index+1)")
                 document.addSubview(button);x += size.width+5
             }
-            document.frame=NSRect(x:0,y:0,width:max(layout.contentWidth,x-5),height:height)
-            scroll.documentView=document;scroll.frame=NSRect(x:MessageBubble.padding,y:y,width:layout.contentWidth,height:height)
+            let mediaWidth=min(width,max(1,x-5))
+            document.frame=NSRect(x:0,y:0,width:max(mediaWidth,x-5),height:height)
+            scroll.documentView=document;scroll.frame=NSRect(x:user ? width-mediaWidth:0,y:y,width:mediaWidth,height:height)
             bubble.addSubview(scroll);images=scroll;y += height
-            if !layout.displayText.isEmpty {y += 7}
+            if !layout.displayText.isEmpty || pending != nil {surfaceTop=y+7;y=surfaceTop+MessageBubble.padding}
         }
         if !layout.displayText.isEmpty {
-            let size=textLayout.size(width:layout.contentWidth)
-            text.frame=NSRect(x:MessageBubble.padding,y:y,width:layout.contentWidth,height:size.height);y += size.height
+            let size=textLayout.size(width:layout.textContentWidth)
+            text.frame=NSRect(x:surfaceX+MessageBubble.padding,y:y,width:layout.textContentWidth,height:size.height);y += size.height
         }
+        let hasStatus=pending.map{$0.state == .queued || ($0.state == .local && $0.lastError != nil)} ?? false
+        surface.isHidden=layout.displayText.isEmpty && !hasStatus
+        surface.frame=NSRect(x:surfaceX,y:surfaceTop,width:surfaceWidth,height:max(0,layout.height-surfaceTop))
         if let pending=pending {
             let color=user ? NSColor.white.withAlphaComponent(0.85):ChatAppearance.secondaryColor
             let statusY=y+(y>MessageBubble.padding ? 7:0)
             if pending.state == .queued {
                 let label=NSTextField(labelWithString:"排队中");label.font = .systemFont(ofSize:9);label.textColor=color
-                label.frame=NSRect(x:MessageBubble.padding,y:statusY,width:layout.contentWidth,height:11);bubble.addSubview(label);status=label
+                label.frame=NSRect(x:surfaceX+MessageBubble.padding,y:statusY,width:layout.textContentWidth,height:11);bubble.addSubview(label);status=label
             } else if pending.state == .local,pending.lastError != nil {
                 let button=NSButton(title:"发送失败 · 重试",target:self,action:#selector(retryMessage(_:)))
                 button.isBordered=false;button.font = .systemFont(ofSize:9);button.contentTintColor=color;button.alignment = .left
-                button.toolTip=pending.lastError;button.frame=NSRect(x:MessageBubble.padding,y:statusY,width:layout.contentWidth,height:11)
+                button.toolTip=pending.lastError;button.frame=NSRect(x:surfaceX+MessageBubble.padding,y:statusY,width:layout.textContentWidth,height:11)
                 retryID=pending.id;bubble.addSubview(button);status=button
             }
         }
@@ -640,12 +657,13 @@ private final class NativeMessageCell:NSTableCellView {
         updateBubbleAppearance()
     }
     private func updateBubbleAppearance(){
-        if plainReply {bubble.layer?.backgroundColor=nil;bubble.layer?.borderWidth=0;return}
-        bubble.layer?.backgroundColor=ChatAppearance.resolved(isUser ? ChatAppearance.userColor:ChatAppearance.assistantColor,in:effectiveAppearance)
-        bubble.layer?.borderWidth=isUser ? 0:0.65
-        bubble.layer?.borderColor=ChatAppearance.resolved(ChatAppearance.assistantBorderColor,in:effectiveAppearance)
+        surface.layer?.backgroundColor=ChatAppearance.resolved(isUser ? ChatAppearance.userColor:ChatAppearance.assistantColor,in:effectiveAppearance)
+        // Neutral surface itself distinguishes messages; avoid a visible outline.
+        surface.layer?.borderWidth=0
     }
     @objc private func openImage(_ sender:NSButton){guard sender.superview === images?.documentView,paths.indices.contains(sender.tag) else{return};let path=paths[sender.tag];preview?(ImageAttachment(id:path,path:path,name:"图片 \(sender.tag+1)"))}
     @objc private func retryMessage(_ sender:NSButton){guard status === sender,!retryID.isEmpty else{return};retry?(retryID)}
 }
 private final class NativeFlippedView:NSView {override var isFlipped:Bool {true}}
+
+

@@ -110,6 +110,7 @@ extension IslandStore {
         readingQuota=true
         backend.rpc("account/rateLimits/read",[:],timeout:30){[weak self] result in
             guard let self=self else{return};self.readingQuota=false
+            guard !self.displaySleeping else{return}
             if case .success(let value)=result,let snapshot=IslandQuotaSnapshot.decode(value),snapshot.remaining(at:Date()) != nil {
                 if let current=self.quota,current.remaining(at:Date()) != nil,current.fetchedAt>snapshot.fetchedAt {return}
                 self.quota=snapshot;self.quotaError=""

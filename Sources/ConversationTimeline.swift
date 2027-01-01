@@ -39,10 +39,26 @@ struct ConversationTimeline {
         let value=id.hasPrefix("msg_") ? String(id.dropFirst(4)):id
         return UUID(uuidString:value) != nil ? value.lowercased():nil
     }
-    private static func mergeImages(_ primary:[String],fallback:[String])->[String] {
+    static func mergeImages(_ primary:[String],fallback:[String],cacheFolder:URL=HistoryImages.folder)->[String] {
         if primary.isEmpty {return fallback}
         guard primary.count==fallback.count else{return primary}
-        return zip(primary,fallback).map {first,second in FileManager.default.fileExists(atPath:first) ? first:second}
+        // Inline mirror images are materialized in the durable local History
+        // cache. Prefer that copy when the canonical path is a temporary
+        // clipboard file; the latter can disappear without another log append.
+        let cache=cacheFolder.standardizedFileURL.path
+        let files=FileManager.default
+        func isHistoryCopy(_ path:String)->Bool {
+            let url=URL(fileURLWithPath:path).standardizedFileURL
+            let stem=url.deletingPathExtension().lastPathComponent
+            return url.deletingLastPathComponent().path==cache && url.pathExtension=="image" &&
+                stem.utf8.count==64 && stem.utf8.allSatisfy{(48...57).contains($0) || (97...102).contains($0)}
+        }
+        return zip(primary,fallback).map {first,second in
+            if isHistoryCopy(first),files.fileExists(atPath:first) {return first}
+            if isHistoryCopy(second),files.fileExists(atPath:second) {return second}
+            if files.fileExists(atPath:first) {return first}
+            return files.fileExists(atPath:second) ? second:first
+        }
     }
     static func read(_ chat:Conversation,limit:Int=80)->Self {
         ConversationHistoryCache().read(chat,limit:limit)
@@ -105,6 +121,7 @@ struct ConversationTimeline {
                timestamp>0,last.timestamp>0,abs(timestamp-last.timestamp)<0.5,
                (last.clientID==nil) != (line.clientID==nil) {
                 if type=="event_msg" {var canonical=line;canonical.imagePaths=mergeImages(line.imagePaths,fallback:last.imagePaths);result.lines[result.lines.count-1]=canonical}
+                else {result.lines[result.lines.count-1].imagePaths=mergeImages(last.imagePaths,fallback:line.imagePaths)}
                 lastUserEnvelope="";continue
             }
             lastUserEnvelope=role=="user" ? type:""
@@ -116,13 +133,13 @@ struct ConversationTimeline {
                 if type=="event_msg" || (line.clientID != nil && old.clientID==nil) {
                     var canonical=line;canonical.imagePaths=mergeImages(line.imagePaths,fallback:old.imagePaths)
                     result.lines[index]=canonical
-                } else if old.imagePaths.isEmpty {result.lines[index].imagePaths=images}
+                } else {result.lines[index].imagePaths=mergeImages(old.imagePaths,fallback:images)}
             } else if let last=result.lines.last,last.role==role,last.text==text,abs(last.timestamp-timestamp)<0.5,
                (role != "user" || userMessageIdentity(last.id)==nil || userMessageIdentity(line.id)==nil || userMessageIdentity(last.id)==userMessageIdentity(line.id)),
                last.id==line.id || (role=="user" && (last.clientID==nil) != (line.clientID==nil)) {
                 // The canonical user item follows its response-item mirror.
-                if line.clientID != nil {var canonical=line;if canonical.imagePaths.isEmpty {canonical.imagePaths=last.imagePaths};result.lines[result.lines.count-1]=canonical}
-                else if !images.isEmpty {result.lines[result.lines.count-1].imagePaths=images}
+                if line.clientID != nil {var canonical=line;canonical.imagePaths=mergeImages(canonical.imagePaths,fallback:last.imagePaths);result.lines[result.lines.count-1]=canonical}
+                else if !images.isEmpty {result.lines[result.lines.count-1].imagePaths=mergeImages(last.imagePaths,fallback:images)}
             } else {result.lines.append(line)}
         }
         result.hasEarlier=hasEarlier || result.lines.count>limit

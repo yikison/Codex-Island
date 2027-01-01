@@ -127,6 +127,7 @@ final class QuestionPromptController {
     private var hidden=Set<Identity>()
     private var elapsed:[String:TimeInterval]=[:]
     private var timer:Timer?
+    private var visibilityObservers:[NSObjectProtocol]=[]
     private var previousTick:TimeInterval=0
     private var monitor:Any?
     private var pauseUntil:[String:TimeInterval]=[:]
@@ -168,9 +169,12 @@ final class QuestionPromptController {
             return self?.consumeSwipe(event)==true ? nil:event
         }
         observation=store.objectWillChange.sink{[weak self] _ in self?.scheduleSync()}
+        visibilityObservers.append(NotificationCenter.default.addObserver(forName:NSWindow.didChangeOcclusionStateNotification,object:panel,queue:.main){[weak self] _ in self?.updateTimer()})
+        visibilityObservers.append(NSWorkspace.shared.notificationCenter.addObserver(forName:NSWorkspace.activeSpaceDidChangeNotification,object:nil,queue:.main){[weak self] _ in self?.updateTimer()})
     }
     deinit {
         timer?.invalidate()
+        for observer in visibilityObservers {NotificationCenter.default.removeObserver(observer);NSWorkspace.shared.notificationCenter.removeObserver(observer)}
         if let monitor {NSEvent.removeMonitor(monitor)}
         panel.orderOut(nil)
     }
@@ -267,8 +271,7 @@ final class QuestionPromptController {
         return horizontal
     }
     private func updateTimer(){
-        guard ordersWindows,canPresent,panel.isVisible,
-              holdingSpace || ids.contains(where:{cards[$0]?.rootView.row.busy==false}) else{
+        guard IslandIdlePowerPolicy.questionClock(ordersWindows:ordersWindows,canPresent:canPresent,panelVisible:panel.isVisible,onActiveSpace:panel.isOnActiveSpace,occluded:!panel.occlusionState.contains(.visible),hasTimedCard:holdingSpace || ids.contains(where:{cards[$0]?.rootView.row.busy==false})) else{
             timer?.invalidate();timer=nil;return
         }
         guard timer==nil else{return}
@@ -281,7 +284,7 @@ final class QuestionPromptController {
         let delta=now-previousTick
         previousTick=now
         guard delta>0,delta<0.6,canPresent,panel.isVisible,
-              panel.isOnActiveSpace,panel.occlusionState.contains(.visible) else{return}
+              panel.isOnActiveSpace,panel.occlusionState.contains(.visible) else{updateTimer();return}
         let protected=protectedIDs()
         let viewport=scroll.contentView.documentVisibleRect
         var expired=false

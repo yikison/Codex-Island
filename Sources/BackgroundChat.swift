@@ -722,6 +722,7 @@ extension IslandStore {
             onQuestion?()
         }
         if let attention=attentionQuestion,!questions.contains(where:{$0.id==attention}) {attentionQuestion=nil}
+        scheduleFallbackRefresh()
     }
     func answerQuestion(_ question:IslandQuestion,answer:String){
         traceQuestion("clicked",question.id)

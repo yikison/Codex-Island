@@ -11,11 +11,7 @@ enum ConnectionMetrics {
         let value=row
         writer.async {
             let file=BackgroundConnection.activationURL.deletingLastPathComponent().appendingPathComponent("connection-latency.json")
-            var rows=((try? Data(contentsOf:file)).flatMap{try? JSONSerialization.jsonObject(with:$0)} as? [[String:Any]]) ?? []
-            rows.append(value);rows=Array(rows.suffix(40))
-            guard let bytes=try? JSONSerialization.data(withJSONObject:rows,options:.sortedKeys) else{return}
-            try? bytes.write(to:file,options:.atomic)
-            try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)
+            BoundedJSONTrace.append(value,to:file,limit:40)
         }
     }
 }

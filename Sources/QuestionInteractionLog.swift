@@ -10,12 +10,7 @@ enum QuestionInteractionLog {
         let row:[String:Any]=["at":Date().timeIntervalSince1970,"stage":stage,"question":key]
         queue.async {
             let url=BackgroundConnection.activationURL.deletingLastPathComponent().appendingPathComponent("question-events.json")
-            var rows=((try? Data(contentsOf:url)).flatMap{try? JSONSerialization.jsonObject(with:$0)} as? [[String:Any]]) ?? []
-            rows.append(row);rows=Array(rows.suffix(120))
-            if let data=try? JSONSerialization.data(withJSONObject:rows,options:.sortedKeys) {
-                try? data.write(to:url,options:.atomic)
-                try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
-            }
+            BoundedJSONTrace.append(row,to:url,limit:120)
         }
     }
 }

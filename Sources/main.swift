@@ -107,6 +107,8 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     var liveVoice:LiveVoiceController?
     var compactLeaveAt:Date?
     var nextVisibilityCheck=Date.distantPast
+    private var displaySleepState=IslandDisplaySleepState()
+    private var visibilityEpoch=0
     func applicationDidFinishLaunching(_ notification:Notification){
         NSApp.setActivationPolicy(.accessory)
         if Bundle.main.object(forInfoDictionaryKey:"CodexIslandChecks") as? Bool != true,
@@ -121,7 +123,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         surfaces.changed={ [weak self] in self?.ensureVisibility(force:true) }
         badge=panel();badge.hasShadow=false
         content=panel(acceptsKeyboard:true);content.hasShadow=true
-        let b=HoverHost(rootView:BadgeView(pendingMenu:pendingMenu,store:store,open:{[weak self] in self?.expand(activate:true)},revealPending:{[weak self] in self?.revealPendingQuestions()}));b.sizingOptions=[]
+        let b=HoverHost(rootView:BadgeView(pendingMenu:pendingMenu,store:store,open:{[weak self] in self?.expand(activate:true)},revealPending:{[weak self] in self?.revealPendingQuestions()},revealVoice:{[weak self] in self?.revealOngoingVoice()}));b.sizingOptions=[]
         b.enter={[weak self]in self?.setCompactHover(true)};badge.contentView=b
         liveVoice=LiveVoiceController(store:store)
         liveVoice?.openChat={[weak self] id in self?.openCodex(id)}
@@ -176,13 +178,13 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         NotificationCenter.default.addObserver(self,selector:#selector(screenChanged),name:NSApplication.didChangeScreenParametersNotification,object:nil)
         let workspace=NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.activeSpaceDidChangeNotification,NSWorkspace.sessionDidBecomeActiveNotification,NSWorkspace.didWakeNotification,NSWorkspace.screensDidWakeNotification] {
-            workspace.addObserver(self,selector:#selector(visibilityContextChanged),name:name,object:nil)
+            workspace.addObserver(self,selector:#selector(visibilityContextChanged(_:)),name:name,object:nil)
         }
-        workspace.addObserver(self,selector:#selector(displaySlept),name:NSWorkspace.screensDidSleepNotification,object:nil)
-        workspace.addObserver(self,selector:#selector(displaySlept),name:NSWorkspace.willSleepNotification,object:nil)
+        workspace.addObserver(self,selector:#selector(displaySlept(_:)),name:NSWorkspace.screensDidSleepNotification,object:nil)
+        workspace.addObserver(self,selector:#selector(displaySlept(_:)),name:NSWorkspace.willSleepNotification,object:nil)
         workspace.addObserver(self,selector:#selector(desktopTerminated(_:)),name:NSWorkspace.didTerminateApplicationNotification,object:nil)
         DistributedNotificationCenter.default().addObserver(self,selector:#selector(reconnectRequested),name:NSNotification.Name("local.mac.codexisland.reconnect"),object:nil)
-        DistributedNotificationCenter.default().addObserver(self,selector:#selector(visibilityContextChanged),name:NSNotification.Name("com.apple.screenIsUnlocked"),object:nil)
+        DistributedNotificationCenter.default().addObserver(self,selector:#selector(visibilityContextChanged(_:)),name:NSNotification.Name("com.apple.screenIsUnlocked"),object:nil)
         monitor=NSEvent.addLocalMonitorForEvents(matching:[.keyDown,.leftMouseDown,.rightMouseDown,.otherMouseDown]){[weak self]e in
             if e.type == .keyDown {
                 if e.keyCode==53,let editor=e.window?.firstResponder as? NSTextView,editor.hasMarkedText() {return e}
@@ -200,7 +202,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         globalMonitor=NSEvent.addGlobalMonitorForEvents(matching:[.leftMouseDown,.rightMouseDown,.otherMouseDown]){[weak self] event in
             self?.handleGlobalMouseDown(event)
         }
-        // Pointer movement drives hover immediately; the one-second watchdog
+        // Pointer movement drives hover immediately; the low-frequency watchdog
         // only recovers missed events and window visibility.
         motionMonitor=NSEvent.addLocalMonitorForEvents(matching:[.mouseMoved,.leftMouseDragged]){[weak self] event in self?.pointerMoved();return event}
         globalMotionMonitor=NSEvent.addGlobalMonitorForEvents(matching:.mouseMoved){[weak self] _ in self?.pointerMoved()}
@@ -232,16 +234,46 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         dragRecovery=work;DispatchQueue.main.asyncAfter(deadline:.now()+0.5,execute:work)
     }
     func panel(acceptsKeyboard:Bool=false)->IslandPanel{let style:NSWindow.StyleMask=acceptsKeyboard ? [.borderless]:[.borderless,.nonactivatingPanel];let p=IslandPanel(contentRect:.zero,styleMask:style,backing:.buffered,defer:false);p.acceptsMouseMovedEvents=true;p.isOpaque=false;p.backgroundColor = .clear;p.level = .statusBar;p.collectionBehavior=IslandPanel.overlayBehavior;p.hidesOnDeactivate=false;p.isReleasedWhenClosed=false;p.isMovable=false;p.animationBehavior = .none;return p}
-    @objc func screenChanged(){transitionID=UUID();windowTransition.cancel();closing=false;restoreContentLayer();dragStart=nil;layout.interacting=false;layout.snapReady=false;place();completionToast?.reposition();ensureVisibility(force:true,reason:"screenChanged")}
-    @objc func visibilityContextChanged(){
-        let wasSleeping=store.displaySleeping
-        store.setDisplaySleeping(false)
-        if wasSleeping {focus.start();startVisibilityWatchdog()} else {focus.refresh()}
-        // Session/Space notifications can arrive before the desktop transition
-        // finishes. Reassert our own window without activating or taking focus.
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.2){[weak self] in self?.ensureVisibility(force:true,reason:"desktopContextChanged")}
+    @objc func screenChanged(){guard !store.displaySleeping else{return};transitionID=UUID();windowTransition.cancel();closing=false;restoreContentLayer();dragStart=nil;layout.interacting=false;layout.snapReady=false;place();completionToast?.reposition();ensureVisibility(force:true,reason:"screenChanged")}
+    // Do not treat a Space change, session activation or dark wake as proof that
+    // the physical screen is awake. Query actual display state only on system wake.
+    private func physicalDisplaysAsleep()->Bool? {
+        let ids=NSScreen.screens.compactMap{($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value}
+        guard !ids.isEmpty else{return nil}
+        return ids.allSatisfy{CGDisplayIsAsleep($0) != 0}
     }
-    @objc func displaySlept(){hoverTimer?.invalidate();hoverTimer=nil;dragRecovery?.cancel();dragRecovery=nil;focus.suspend();if liveVoice?.ongoing==true {liveVoice?.end()};store.setDisplaySleeping(true)}
+    @objc func visibilityContextChanged(_ note:Notification){
+        let event:IslandDisplaySleepState.Event
+        if note.name==NSWorkspace.didWakeNotification {event = .systemDidWake(displaysAsleep:physicalDisplaysAsleep())}
+        else if note.name==NSWorkspace.screensDidWakeNotification {event = .screensDidWake}
+        else if note.name==NSNotification.Name("com.apple.screenIsUnlocked") {event = .userUnlocked(displaysAsleep:physicalDisplaysAsleep())}
+        else {event = .contextChanged}
+        displaySleepState.apply(event)
+        guard !displaySleepState.paused else{return}
+        let wasSleeping=store.displaySleeping
+        if wasSleeping {
+            store.setDisplaySleeping(false);focus.start();startVisibilityWatchdog()
+        } else {focus.refresh()}
+        // A delayed Space callback must not reorder a panel after another sleep.
+        visibilityEpoch+=1;let epoch=visibilityEpoch
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.2){[weak self] in
+            guard let self,self.visibilityEpoch==epoch,!self.store.displaySleeping,!self.displaySleepState.paused else{return}
+            self.ensureVisibility(force:true,reason:"desktopContextChanged")
+        }
+    }
+    @objc func displaySlept(_ note:Notification){
+        displaySleepState.apply(note.name==NSWorkspace.willSleepNotification ? .systemWillSleep:.screensDidSleep)
+        visibilityEpoch+=1
+        guard !store.displaySleeping else{return}
+        hoverTimer?.invalidate();hoverTimer=nil;dragRecovery?.cancel();dragRecovery=nil
+        focus.suspend()
+        if liveVoice?.ongoing==true {liveVoice?.end()}
+        store.setDisplaySleeping(true)
+        questionPrompt?.synchronize()
+        compactLeaveAt=nil;store.compactHovered=false
+        if layout.interacting {layout.remember(frame:content.frame);layout.interacting=false;layout.snapReady=false;dragStart=nil;resizeArea=nil;dragKind=nil}
+        transitionID=UUID();windowTransition.cancel();closing=false;restoreContentLayer()
+    }
     @objc func desktopTerminated(_ notification:Notification){
         guard let desktop=notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
               desktop.bundleIdentifier=="com.openai.codex",
@@ -262,12 +294,12 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         if previousLeave==nil,compactLeaveAt != nil {
             let leftAt=compactLeaveAt
             DispatchQueue.main.asyncAfter(deadline:.now()+0.2){[weak self] in
-                guard let self=self,self.compactLeaveAt==leftAt else{return};self.updateHover(mouse:NSEvent.mouseLocation)
+                guard let self=self,!self.store.displaySleeping,self.compactLeaveAt==leftAt else{return};self.updateHover(mouse:NSEvent.mouseLocation)
             }
         }
     }
     func ensureVisibility(force:Bool=false,reason:String="hiddenWindow"){
-        guard badge != nil,content != nil,!closing,!windowTransition.isRunning,!layout.interacting,!store.choosingImages,!store.choosingModel else{return}
+        guard !store.displaySleeping,!displaySleepState.paused,badge != nil,content != nil,!closing,!windowTransition.isRunning,!layout.interacting,!store.choosingImages,!store.choosingModel else{return}
         if !force,Date()<nextVisibilityCheck {return}
         nextVisibilityCheck=Date().addingTimeInterval(1)
         questionPrompt?.synchronize(force:force)
@@ -313,7 +345,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
     private var priorQuotaVisibility:Bool?
     @objc private func quotaPreferenceChanged(){
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.priorQuotaVisibility != self.quotaEnabled else{return}
+            guard let self,!self.store.displaySleeping,self.priorQuotaVisibility != self.quotaEnabled else{return}
             self.place()
         }
     }
@@ -325,7 +357,7 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         if compactGeometry != geometry {
             compactGeometry=geometry
             if let host=badge.contentView as? HoverHost<BadgeView> {
-                host.rootView=BadgeView(pendingMenu:pendingMenu,store:store,geometry:geometry,open:{[weak self] in self?.expand(activate:true)},revealPending:{[weak self] in self?.revealPendingQuestions()})
+                host.rootView=BadgeView(pendingMenu:pendingMenu,store:store,geometry:geometry,open:{[weak self] in self?.expand(activate:true)},revealPending:{[weak self] in self?.revealPendingQuestions()},revealVoice:{[weak self] in self?.revealOngoingVoice()})
             }
         }
         let badgeFrame=geometry.displayFrame(hovered:store.compactHovered)
@@ -479,10 +511,14 @@ final class AppDelegate:NSObject,NSApplicationDelegate {
         return NSPoint(x:point.x,y:primary.frame.maxY-point.y)
     }
     func handleGlobalMouseDown(_ event:NSEvent,fallbackMouse:NSPoint?=nil){
-        guard [.leftMouseDown,.rightMouseDown,.otherMouseDown].contains(event.type) else{return}
+        guard !store.displaySleeping,[.leftMouseDown,.rightMouseDown,.otherMouseDown].contains(event.type) else{return}
         let mouse=Self.globalEventPoint(event,fallback:fallbackMouse ?? NSEvent.mouseLocation)
         if event.type == .leftMouseDown,openTasksAtCompactPoint(mouse) {return}
         outsideClick(mouse:mouse)
+    }
+    private func revealOngoingVoice(){
+        guard !store.displaySleeping,liveVoice?.ongoing==true else{return}
+        openLiveVoice()
     }
     func openLiveVoice(threadID:String?=nil){
         guard let screen=screen else{return}

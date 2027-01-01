@@ -204,12 +204,14 @@ struct CompactQuotaRing:View {
 struct BadgeView:View {
     @AppStorage("islandQuotaVisible") private var quotaVisible=false
     @AppStorage("islandQuotaSplit") private var quotaSplit=false
+    @AppStorage("islandContinuousWorkingAnimation") private var continuousWorkingAnimation=false
     @ObservedObject var pendingMenu=PendingMenuState()
     @ObservedObject var store:IslandStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var geometry:CompactIslandGeometry = .single
     var open:()->Void={}
     var revealPending:()->Void={}
+    var revealVoice:()->Void={}
     @State private var greeting=0
     @State private var reaction=Reaction.wink
     @State private var sequence=0
@@ -231,6 +233,7 @@ struct BadgeView:View {
         let signalLabel=label+(store.confirmationTrackingNotice.map{"，"+$0} ?? "") +
             (!store.backendReady && signal != .offline ? "，Codex 发送未连接":"")
         let face=store.compactFaceState
+        let activeVoice=store.liveVoiceActive && face != .waiting
         let fits=geometry.frame.width-geometry.cameraWidth >= CompactIslandGeometry.controlWidth*4
         let quota=quotaVisible && fits ? store.quota:nil
         let weekly=quota?.bucket.windows.first{$0.windowDurationMins==10080}
@@ -265,24 +268,33 @@ struct BadgeView:View {
                     if geometry.cameraWidth==0 {Spacer(minLength:0).allowsHitTesting(false)}
                     Button {
                         if face == .waiting { revealPending() }
+                        else if activeVoice { revealVoice() }
                         else { greet(signal) }
                     } label: {
                         ZStack {
-                            let smiling = greeting != 0 && face != .waiting
-                            IslandFace(state:face,animated:!smiling && (face == .working || store.compactHovered) && !store.expanded && !store.displaySleeping && !reduceMotion)
-                                .opacity(smiling ? 0:1)
-                            if smiling {
-                                ReactionFace(kind:reaction,phase:greeting,still:reduceMotion)
-                                    .scaleEffect(min(1,geometry.controlHeight/36))
-                                    .transition(.opacity)
+                            if activeVoice {
+                                // Existing voice has its own panel; a static return glyph
+                                // avoids running unrelated face/reaction layers behind it.
+                                Image(systemName:"waveform").font(.system(size:14,weight:.medium)).foregroundStyle(ChatAppearance.ink)
+                            } else {
+                                let smiling = greeting != 0 && face != .waiting && !store.liveVoiceActive
+                                IslandFace(state:face,animated:IslandIdlePowerPolicy.compactAnimation(working:face == .working,hovered:store.compactHovered,continuousWorking:continuousWorkingAnimation,expanded:store.expanded,sleeping:store.displaySleeping || store.liveVoiceActive,reducedMotion:reduceMotion,smiling:smiling))
+                                    .opacity(smiling ? 0:1)
+                                if smiling {
+                                    ReactionFace(kind:reaction,phase:greeting,still:reduceMotion)
+                                        .scaleEffect(min(1,geometry.controlHeight/36))
+                                        .transition(.opacity)
+                                }
                             }
                         }
                         .frame(width:CompactIslandGeometry.controlWidth,height:geometry.controlHeight)
                         .contentShape(Rectangle())
                     }.buttonStyle(.plain)
-                    .accessibilityLabel(face == .waiting ? "查看未回答的问题":"打个招呼")
-                    .help(face == .waiting ? "查看未回答的问题":"点一下打招呼")
+                    .accessibilityLabel(face == .waiting ? "查看未回答的问题":activeVoice ? "返回正在进行的语音":"打个招呼")
+                    .help(face == .waiting ? "查看未回答的问题":activeVoice ? "返回正在进行的语音":"点一下打招呼")
                     .onChange(of:signal.code){ _ in greeting=0;sequence &+= 1 }
+                    .onChange(of:store.displaySleeping){ sleeping in if sleeping {greeting=0;sequence &+= 1} }
+                    .onChange(of:store.liveVoiceActive){ _ in greeting=0;sequence &+= 1 }
                     .task(id:sequence) {
                         guard greeting != 0 else{return}
                         do {

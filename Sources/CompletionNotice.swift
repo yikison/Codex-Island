@@ -9,7 +9,7 @@ struct TaskCompletionNotice:Identifiable,Equatable {
     var seconds:Int?
     var id:String {threadID+":"+String(finishedAt)}
     init(_ chat:Conversation) {
-        threadID=chat.id;title=chat.title;project=chat.project
+        threadID=chat.id;title=chat.displayTitle;project=chat.project
         finishedAt=chat.lastCompletedAt
         seconds=chat.lastCompletedStartedAt>0 ? max(0,Int(finishedAt-chat.lastCompletedStartedAt)):nil
     }

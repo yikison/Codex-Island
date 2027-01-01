@@ -26,6 +26,7 @@ struct ChatLine: Identifiable, Equatable {
 }
 struct Conversation: Identifiable, Equatable {
     var id: String; var title: String; var path: String; var updated: Double
+    var displayTitle:String {ChatDisplayText.conversationTitle(title)}
     var recency:Double = 0
     var model = ""
     var reasoningEffort = ""
@@ -407,12 +408,12 @@ final class IslandStore: ObservableObject {
     @Published var displaySleeping=false
     @Published var liveVoiceActive=false {didSet{if !previewOnly {recordChatState()}}}
     var pendingVoiceChats:[String:Conversation]=[:]
-    @Published var creatingChat=false
+    @Published var creatingChat=false {didSet{if oldValue != creatingChat {scheduleFallbackRefresh()}}}
     var onRealtimeEvent:(([String:Any])->Void)?
     var onBackendLost:(()->Void)?
         @Published var draft="" { didSet { if !selected.isEmpty && !previewOnly { drafts[selected]=draft;UserDefaults.standard.set(drafts,forKey:"conversationDrafts") } } }
     @Published var notice=""
-    @Published var sending=false
+    @Published var sending=false {didSet{if oldValue != sending {scheduleFallbackRefresh()}}}
     @Published var sendingThreads=Set<String>()
     @Published var voiceOpen=false
     @Published var images:[ImageAttachment]=[]
@@ -423,6 +424,7 @@ final class IslandStore: ObservableObject {
     var readingWidgetQuota=false
     #if CODEX_ISLAND_CHECKS
     var quotaWidgetForChecks:URL?
+    var imageImportRootForChecks:URL?
     #endif
     @Published var imageImports=Set<String>()
     var importingImages:Bool {imageImports.contains(selected)}
@@ -487,7 +489,7 @@ final class IslandStore: ObservableObject {
     var current:Conversation? {chats.first{$0.id==selected}}
     private let reader=SessionReader();private let queue=DispatchQueue(label:"local.codexisland.reader",qos:.utility)
     private let nativeQueueReader=NativeQueueSnapshotCache()
-    private var timer:Timer?;private var busy=false;private var refreshPending=false
+    private let fallbackClock=IslandFallbackClock();private let refreshEpoch=IslandRefreshEpoch();private var busy=false;private var refreshPending=false
     private let fileMonitor=LocalFileMonitor()
     private var confirmationPaths=Set<String>()
     private var urgentRefreshPending=false
@@ -623,24 +625,30 @@ final class IslandStore: ObservableObject {
         let deadline=Date().addingTimeInterval(delay)
         guard refreshWork==nil || deadline<refreshDeadline else{return}
         refreshWork?.cancel();refreshDeadline=deadline
-        let work=DispatchWorkItem{[weak self] in self?.refresh()};refreshWork=work
+        let epoch=refreshEpoch.capture()
+        let work=DispatchWorkItem{[weak self] in
+            guard let self,self.refreshEpoch.matches(epoch),!self.displaySleeping else{return}
+            self.refresh()
+        };refreshWork=work
         DispatchQueue.main.asyncAfter(deadline:.now()+delay,execute:work)
     }
     // Local file notifications drive ordinary updates. This only catches missed events
     // and refreshes the quota/connection. No repeating wakeup during screen sleep.
-    private func scheduleFallbackRefresh(){
-        timer?.invalidate();timer=nil
-        guard !previewOnly,!displaySleeping else{return}
-        let interval:TimeInterval = expanded || workingCount>0 || questionCount>0 || sending || creatingChat ? 15:60
-        let alarm=Timer(timeInterval:interval,repeats:false){[weak self] _ in
-            guard let self else{return};self.timer=nil;self.refresh();self.scheduleFallbackRefresh()
+    func scheduleFallbackRefresh(){
+        guard !previewOnly,!displaySleeping else{fallbackClock.stop();return}
+        let active=expanded || workingCount>0 || questionCount>0 || sending || creatingChat
+        // The scheduler keeps the same deadline during index/transcript churn.
+        fallbackClock.schedule(interval:IslandIdlePowerPolicy.storeFallbackInterval(active:active)){[weak self] in
+            guard let self else{return};self.refresh();self.scheduleFallbackRefresh()
         }
-        alarm.tolerance=interval*0.2
-        RunLoop.main.add(alarm,forMode:.common);timer=alarm
     }
     func setDisplaySleeping(_ sleeping:Bool){
-        guard displaySleeping != sleeping else{return};displaySleeping=sleeping
-        if sleeping {timer?.invalidate();timer=nil;refreshWork?.cancel();refreshWork=nil;fileMonitor.stop();backend.suspend()}
+        guard displaySleeping != sleeping else{return};refreshEpoch.advance();displaySleeping=sleeping
+        if sleeping {
+            fallbackClock.stop();refreshWork?.cancel();refreshWork=nil;refreshDeadline = .distantFuture
+            chatIndexRetry?.cancel();chatIndexRetry=nil;refreshPending=false;urgentRefreshPending=false
+            confirmationCompletion=nil;fileMonitor.stop();backend.suspend()
+        }
         else {nextQuotaRead = .distantPast;backend.resumeAfterWake();refresh();scheduleFallbackRefresh()}
     }
     private func watchLocalChanges(){
@@ -718,6 +726,11 @@ final class IslandStore: ObservableObject {
         if loadingChats {loadingChats=false}
         return false
     }
+    private func finishObsoleteRefresh(){
+        busy=false;refreshPending=false;urgentRefreshPending=false
+        // A new wake gets one fresh snapshot (including durable receipts).
+        if !displaySleeping {requestRefresh(urgent:true)}
+    }
     func refresh(){
         guard !previewOnly,!displaySleeping,chatIndexRetry==nil else{return}
         if !outboxReady {loadPendingOutbox(read:outboxFile.load)}
@@ -731,9 +744,12 @@ final class IslandStore: ObservableObject {
             .union(outbox.filter{$0.state != .confirmed && $0.state != .cancelled}.map(\.threadID))
             .union(workspace.sideThreads)
         let hiddenIDs=hidden,includeOlder=showsHistory,connectedSince=confirmationConnectedAt
-        let snapshotReady=onConfirmationSnapshot
+        let snapshotReady=onConfirmationSnapshot,epoch=refreshEpoch.capture()
         queue.async{[weak self] in
             guard let self=self else{return}
+            guard self.refreshEpoch.matches(epoch) else {
+                DispatchQueue.main.async {[weak self] in self?.finishObsoleteRefresh()};return
+            }
             let result=autoreleasepool { Result { () -> ([Conversation],NativeQueueSnapshot?,DesktopSidebar,AsyncQuestionSnapshot) in
                 let snapshot=try? self.nativeQueueReader.load()
                 let queueIDs=Set(snapshot?.messages.map(\.threadID) ?? [])
@@ -741,6 +757,7 @@ final class IslandStore: ObservableObject {
                 return (chats,snapshot,self.reader.desktopSidebar,self.reader.asyncQuestionSnapshot)
             }}
             DispatchQueue.main.async {
+                guard self.refreshEpoch.matches(epoch),!self.displaySleeping else{self.finishObsoleteRefresh();return}
                 self.busy=false
                 switch result {
                 case .success(let values):
@@ -763,7 +780,7 @@ final class IslandStore: ObservableObject {
                     if let last=notices.last {
                         self.confirmationCompletion=last
                         DispatchQueue.main.asyncAfter(deadline:.now()+8){[weak self] in
-                            if self?.confirmationCompletion==last {self?.confirmationCompletion=nil}
+                            if let self,self.refreshEpoch.matches(epoch),!self.displaySleeping,self.confirmationCompletion==last {self.confirmationCompletion=nil}
                         }
                         self.onCompletion?(notices)
                     }
@@ -772,9 +789,8 @@ final class IslandStore: ObservableObject {
                     if self.applyChatIndexReadResult(succeeded:false,error:error as? SessionReader.IndexReadError) {
                         // Back off once without blocking the UI or replacing the last good list.
                         let retry=DispatchWorkItem{[weak self] in
-                            guard let self else{return}
+                            guard let self,self.refreshEpoch.matches(epoch),!self.displaySleeping else{return}
                             self.chatIndexRetry=nil
-                            guard !self.displaySleeping else{return}
                             // This fresh read also covers requests queued during the failed attempt.
                             self.refreshPending=false;self.urgentRefreshPending=false
                             self.refresh()
@@ -783,7 +799,7 @@ final class IslandStore: ObservableObject {
                         DispatchQueue.main.asyncAfter(deadline:.now()+0.25,execute:retry)
                     } else if !self.loadingEarlier.isEmpty {self.loadingEarlier=[]}
                 }
-                if !self.displaySleeping {self.watchLocalChanges()}
+                if !self.displaySleeping {self.watchLocalChanges();self.scheduleFallbackRefresh()}
                 self.recordChatState()
                 // Events arriving during disk reads must not wait for the next
                 // two-second poll. Coalesce them into one fresh snapshot.

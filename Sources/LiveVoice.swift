@@ -457,9 +457,7 @@ final class LiveVoiceController:NSObject,ObservableObject,WKUIDelegate,WKNavigat
         var row:[String:Any]=connectionStages;row["success"]=success;row["recordedAt"]=Date().timeIntervalSince1970
         journalWriter.async {
             let file=QuickIdeaDraft.file.deletingLastPathComponent().appendingPathComponent("voice-connection-timing.json")
-            var rows=((try? Data(contentsOf:file)).flatMap{try? JSONSerialization.jsonObject(with:$0)} as? [[String:Any]]) ?? []
-            rows.append(row)
-            if let data=try? JSONSerialization.data(withJSONObject:Array(rows.suffix(30)),options:.sortedKeys) {try? data.write(to:file,options:.atomic);try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:file.path)}
+            BoundedJSONTrace.append(row,to:file,limit:30)
         }
     }
     private func saveTranscript(){

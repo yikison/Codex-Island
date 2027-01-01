@@ -2,7 +2,6 @@ import SwiftUI
 import AppKit
 import QuartzCore
 
-private let ink=ChatAppearance.ink
 private let secondaryInk=ChatAppearance.secondaryInk
 
 struct TranscriptPane:View,Equatable {
@@ -27,7 +26,7 @@ struct TranscriptPane:View,Equatable {
             HStack(alignment:.center){
                 VStack(alignment:.leading,spacing:compact ? 2:4){
                     if !compact {Text(chat.project).font(.system(size:9)).foregroundStyle(secondaryInk).lineLimit(1)}
-                    Text(chat.title.replacingOccurrences(of:"\n",with:" ")).font(.system(size:11,weight:.semibold)).lineLimit(1)
+                    Text(chat.displayTitle.replacingOccurrences(of:"\n",with:" ")).font(.system(size:11,weight:.semibold)).lineLimit(1)
                 }
                 Spacer(minLength:6)
                 Button{openOriginal()} label:{Image(systemName:"arrow.up.forward.square").font(.system(size:11))}.buttonStyle(.plain).help("打开原对话")
@@ -47,10 +46,7 @@ struct TranscriptPane:View,Equatable {
     }
 }
 
-struct MessageImages:View {
-    @ObservedObject var imageThumbnails=ImageThumbnailStore.shared
-    var paths:[String]
-    var preview:(ImageAttachment)->Void
+enum MessageImageGeometry {
     static func size(_ path:String)->CGSize {
         thumbnailSize(ImageAttachment.thumbnail(path))
     }
@@ -61,22 +57,6 @@ struct MessageImages:View {
     static func scaledSize(_ size:CGSize)->CGSize {
         let scale=min(180/size.width,100/size.height)
         return CGSize(width:max(1,size.width*scale),height:max(1,size.height*scale))
-    }
-    var body:some View {
-        ScrollView(.horizontal,showsIndicators:false){
-            HStack(alignment:.top,spacing:5){
-                ForEach(Array(paths.enumerated()),id:\.offset){index,path in
-                    let size=Self.size(path)
-                    Button{preview(ImageAttachment(id:path,path:path,name:"图片 \(index+1)"))} label:{
-                        Group {
-                            if let image=ImageAttachment.thumbnail(path) {Image(nsImage:image).resizable().scaledToFit()}
-                            else {VStack(spacing:5){Image(systemName:"photo");Text(imageThumbnails.isLoading(path) ? "正在加载图片":"图片暂不可用").font(.system(size:10))}.foregroundStyle(.secondary).frame(maxWidth:.infinity,maxHeight:.infinity).background(ChatAppearance.quietControl)}
-                        }.frame(width:size.width,height:size.height).clipShape(RoundedRectangle(cornerRadius:8))
-                    }.buttonStyle(.plain).help("点开查看图片").accessibilityLabel("查看图片 \(index+1)")
-                }
-            }
-        }.frame(height:paths.map{Self.size($0).height}.max() ?? 0)
-            .accessibilityIdentifier("island-message-images")
     }
 }
 
@@ -119,17 +99,22 @@ final class TranscriptTopFade {
 struct TranscriptMessageLayout {
     let displayText:String
     let contentWidth:CGFloat
+    let textContentWidth:CGFloat
     let height:CGFloat
-    init(line:ChatLine,pending:PendingMessage?,rowWidth:CGFloat,imageSize:(String)->CGSize=MessageImages.size){
+    init(line:ChatLine,pending:PendingMessage?,rowWidth:CGFloat,imageSize:(String)->CGSize=MessageImageGeometry.size){
         #if CODEX_ISLAND_CHECKS || ISLAND_SCROLL_BENCH
         HistoryScrollWork.layouts+=1
         #endif
         displayText=line.displayText
         contentWidth=MessageBubble.width(line,rowWidth:rowWidth,displayText:displayText,imageSize:imageSize)-MessageBubble.padding*2
+        var textOnly=line;textOnly.imagePaths=[]
+        let hasStatus=pending.map{$0.state == .queued || ($0.state == .local && $0.lastError != nil)} ?? false
+        textContentWidth=hasStatus || displayText.isEmpty ? contentWidth:min(contentWidth,MessageBubble.width(textOnly,rowWidth:rowWidth,displayText:displayText,imageSize:imageSize)-MessageBubble.padding*2)
         var parts:[CGFloat]=[]
         if !line.imagePaths.isEmpty {parts.append(line.imagePaths.map{imageSize($0).height}.max() ?? 0)}
-        if !displayText.isEmpty {parts.append(SelectableMessageText.layout(displayText,markdown:line.role=="assistant").size(width:contentWidth).height)}
+        if !displayText.isEmpty {parts.append(SelectableMessageText.layout(displayText,markdown:line.role=="assistant").size(width:textContentWidth).height)}
         if let pending=pending,pending.state == .queued || (pending.state == .local && pending.lastError != nil) {parts.append(11)}
-        height=MessageBubble.padding*2+parts.reduce(0,+)+CGFloat(max(0,parts.count-1))*7
+        let onlyImages = !line.imagePaths.isEmpty && displayText.isEmpty && parts.count==1
+        height=(onlyImages ? 0:MessageBubble.padding*2)+parts.reduce(0,+)+CGFloat(max(0,parts.count-1))*7
     }
 }

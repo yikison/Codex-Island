@@ -74,17 +74,16 @@ final class BackgroundConnection {
     func connectIfEnabled(){
         // The live socket is the liveness signal. Do not enumerate apps and
         // reread configuration for every transcript invalidation.
-        guard !stopped,!suspended,process==nil else{return}
+        guard !stopped,!suspended,process==nil,recovery==nil,Date()>=reconnectAt else{return}
         guard let data=try? Data(contentsOf:pathsForChecks?.config ?? transportForChecks?.config ?? Self.activationURL),
               let config=(try? JSONSerialization.jsonObject(with:data)) as? [String:Any],config["enabled"] as? Bool==true else{connectionPhase="disabled";report(false,"本地同步 · 后台发送已关闭");return}
-        guard Date()>=reconnectAt else{return}
         let route:Route,bridge:URL,arguments:[String]
         if let fixture=pathsForChecks {
             route = .fixture;bridge=fixture.bridge;arguments=[]
         } else {
             guard let ownerPID=transportForChecks?.ownerPID ?? Self.desktopApp.map({Int($0.processIdentifier)}) else {
                 connectionPhase="waiting_for_desktop";report(false,"等待 ChatGPT 打开")
-                scheduleRetry(after:0.25);return
+                scheduleRetry(after:Date().timeIntervalSince(startupAt)<4 ? 0.25:15);return
             }
             let resources=Bundle.main.resourceURL?.appendingPathComponent("Bridge")
             let desktopSocket=transportForChecks?.desktopSocket ?? Self.desktopSocket
@@ -107,7 +106,7 @@ final class BackgroundConnection {
                         connectionPhase="verifying_shared";report(false,"正在核对 Codex 后台")
                     }
                     recoverVerifiedConnection()
-                    if recovery==nil {scheduleRetry(after:privateDesktopPID==ownerPID ? 30:0.5)}
+                    if recovery==nil {scheduleSharedRecoveryRetry(knownPrivate:privateDesktopPID==ownerPID)}
                     return
                 }
                 guard let sharedBridge=transportForChecks?.sharedBridge ?? resources?.appendingPathComponent("shared_backend.py") else{return}
@@ -185,7 +184,7 @@ final class BackgroundConnection {
                     self.connectionPhase="shared_owner_unverified"
                     self.report(false,"当前 ChatGPT 尚未接入共享后台")
                 }
-                self.scheduleRetry(after:self.privateDesktopPID==owner ? 30:0.5)
+                self.scheduleSharedRecoveryRetry(knownPrivate:self.privateDesktopPID==owner)
             }
         }}
         do {
@@ -220,6 +219,10 @@ final class BackgroundConnection {
     private func fail(_ callbacks:[Completion],message:String) {
         let failure=BackendFailure(message:message,uncertain:true)
         callbacks.forEach{$0(.failure(failure))}
+    }
+    private func scheduleSharedRecoveryRetry(knownPrivate:Bool){
+        let now=Date()
+        scheduleRetry(after:IslandIdlePowerPolicy.sharedRecoveryDelay(now:now,notBefore:recoveryAt,knownPrivate:knownPrivate,starting:now.timeIntervalSince(startupAt)<4))
     }
     private func scheduleRetry(after delay:TimeInterval) {
         guard !stopped,!suspended,reconnectWork==nil else{return}

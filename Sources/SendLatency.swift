@@ -19,11 +19,7 @@ final class SendLatency {
         var row:[String:Any]=entry.stages;row["accepted"]=accepted;row["recordedAt"]=Date().timeIntervalSince1970
         writer.async {
             let url=BackgroundConnection.activationURL.deletingLastPathComponent().appendingPathComponent("send-latency.json")
-            var rows=((try? Data(contentsOf:url)).flatMap{try? JSONSerialization.jsonObject(with:$0)} as? [[String:Any]]) ?? []
-            rows.append(row);rows=Array(rows.suffix(20))
-            guard let data=try? JSONSerialization.data(withJSONObject:rows,options:.sortedKeys) else{return}
-            try? data.write(to:url,options:[.atomic,.completeFileProtectionUnlessOpen])
-            try? FileManager.default.setAttributes([.posixPermissions:0o600],ofItemAtPath:url.path)
+            BoundedJSONTrace.append(row,to:url,limit:20,options:[.atomic,.completeFileProtectionUnlessOpen])
         }
     }
 }

@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import ImageIO
 import UniformTypeIdentifiers
 import zlib
@@ -271,9 +272,21 @@ extension IslandStore {
             if response == .OK {self.importImages(urls:panel.urls,thread:thread)}
         }
     }
+    private var attachmentImportRoot:URL {
+        #if CODEX_ISLAND_CHECKS
+        if let root=imageImportRootForChecks {return root}
+        #endif
+        return ImageAttachment.folder
+    }
+    private var canImportAttachment:Bool {
+        #if CODEX_ISLAND_CHECKS
+        if previewOnly {return imageImportRootForChecks != nil}
+        #endif
+        return !previewOnly
+    }
     @discardableResult func pasteImages(_ pasteboard:NSPasteboard)->Bool {pasteImages(pasteboard,thread:selected)}
     @discardableResult func pasteImages(_ pasteboard:NSPasteboard,thread:String)->Bool {
-        guard !previewOnly else{return false}
+        guard canImportAttachment else{return false}
         let urls=ImageAttachment.fileURLs(pasteboard)
         if !urls.isEmpty {importImages(urls:urls,thread:thread);return true}
         if let data=ImageAttachment.bitmapData(pasteboard) {
@@ -285,15 +298,16 @@ extension IslandStore {
         if !pasteImages(.general) {notice="剪贴板里没有图片。先复制图片，再在输入框按 ⌘V。"}
     }
     func importImages(urls:[URL],data:Data?=nil,thread:String){
-        guard !previewOnly,!thread.isEmpty else{return}
+        guard canImportAttachment,!thread.isEmpty else{return}
         guard !imageImports.contains(thread) else{imageImportNotice("图片正在载入，请稍候。",thread:thread);return}
         let available=10-(imageDrafts[thread]?.count ?? 0)
         guard available>0 else{imageImportNotice("一次最多添加 10 张图片。",thread:thread);return}
         imageImports.insert(thread)
+        let root=attachmentImportRoot
         DispatchQueue.global(qos:.userInitiated).async {
             var attachments:[ImageAttachment]=[],errors:[String]=[]
-            if let data=data {do{attachments=[try ImageAttachment.store(data:data,name:"粘贴图片.png")]}catch{errors.append((error as NSError).domain)}}
-            else {for url in urls.prefix(available) {do{attachments.append(try ImageAttachment.store(url:url))}catch{errors.append((error as NSError).domain)}}}
+            if let data=data {do{attachments=[try ImageAttachment.store(data:data,name:"粘贴图片.png",root:root)]}catch{errors.append((error as NSError).domain)}}
+            else {for url in urls.prefix(available) {do{attachments.append(try ImageAttachment.store(url:url,root:root))}catch{errors.append((error as NSError).domain)}}}
             DispatchQueue.main.async {
                 self.setImageDraft((self.imageDrafts[thread] ?? [])+attachments,thread:thread)
                 self.imageImports.remove(thread)
@@ -316,4 +330,40 @@ extension IslandStore {
         setImageDraft((imageDrafts[thread] ?? []).filter{$0.id != id},thread:thread)
     }
     func saveImageDrafts(){if !previewOnly,let data=try? JSONEncoder().encode(imageDrafts) {UserDefaults.standard.set(data,forKey:"conversationImageDrafts")}}
+}
+
+
+// The same photo draft strip for both chat modes: visible local thumbnail,
+// immediate preview/remove controls and no request or background polling.
+struct DraftAttachmentStrip:View {
+    let images:[ImageAttachment]
+    var preview:(ImageAttachment)->Void
+    var remove:(ImageAttachment)->Void
+    @ObservedObject private var thumbnails=ImageThumbnailStore.shared
+    var body:some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal,showsIndicators:false) {
+                HStack(spacing:8) {
+                    ForEach(images){image in
+                        ZStack(alignment:.topTrailing) {
+                            Button {preview(image)} label:{
+                                Group {
+                                    if let bitmap=ImageAttachment.thumbnail(image.path) {
+                                        Image(nsImage:bitmap).resizable().scaledToFill()
+                                    } else {Image(systemName:"photo").foregroundStyle(ChatAppearance.secondaryInk)}
+                                }.frame(width:68,height:58).clipped()
+                                    .background(ChatAppearance.quietControl)
+                                    .clipShape(RoundedRectangle(cornerRadius:10))
+                            }.accessibilityLabel("预览"+image.name)
+                            Button {remove(image)} label:{AttachmentRemoveIcon()}
+                                .accessibilityLabel("移除"+image.name)
+                        }.id(image.id)
+                    }
+                }.buttonStyle(.plain)
+            }.frame(height:58)
+                .islandChange(of:images.last?.id,initial:true){_,id in
+                    if let id {proxy.scrollTo(id,anchor:.trailing)}
+                }
+        }
+    }
 }

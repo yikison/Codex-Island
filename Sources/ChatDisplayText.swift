@@ -1,6 +1,16 @@
 import Foundation
 
 enum ChatDisplayText {
+    // The index may auto-name a thread from its raw first attachment envelope.
+    // Normalize only that exact transport prefix; never edit the stored title.
+    static func conversationTitle(_ raw:String)->String {
+        let trimmed=raw.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard trimmed.hasPrefix("# Files mentioned by the user:") else{return raw}
+        let cleaned=ChatLine.attachmentPrompt(trimmed)
+        guard cleaned != trimmed,!cleaned.isEmpty else{return "附件对话"}
+        return String(cleaned.prefix(160))
+    }
+
     static func attachment(_ body:String,header:String)->String {
         let paths=header.components(separatedBy:"\n").compactMap{line->String? in
             guard line.hasPrefix("## "),let marker=line.range(of:": /") else{return nil}

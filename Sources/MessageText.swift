@@ -4,38 +4,16 @@ import AppKit
 enum MessageBubble {
     static let padding:CGFloat=12
     static let userFill=Color(nsColor:ChatAppearance.userColor)
-    static let assistantFill=ChatAppearance.assistant
     static func limit(_ role:String,rowWidth:CGFloat)->CGFloat {
         max(24,min(ChatAppearance.readingWidth,rowWidth-20,rowWidth*(role=="user" ? 0.85:0.94)))
     }
-    static func width(_ line:ChatLine,rowWidth:CGFloat,displayText:String?=nil,imageSize:(String)->CGSize=MessageImages.size)->CGFloat {
+    static func width(_ line:ChatLine,rowWidth:CGFloat,displayText:String?=nil,imageSize:(String)->CGSize=MessageImageGeometry.size)->CGFloat {
         let limit=limit(line.role,rowWidth:rowWidth)
         // Measure with the same native font/paragraph attributes as the visible
         // transcript. Explicit newlines use the widest line, not total length.
         let textWidth=SelectableMessageText.layout(displayText ?? line.displayText,markdown:line.role=="assistant").naturalWidth
         let mediaWidth=line.imagePaths.reduce(CGFloat.zero){$0+ceil(imageSize($1).width)}+CGFloat(max(0,line.imagePaths.count-1))*5
         return min(limit,max(1,textWidth,mediaWidth)+padding*2)
-    }
-}
-
-struct MessageText:View,Equatable {
-    var text:String
-    var markdown:Bool
-    var selectionGroup:TranscriptSelectionGroup?
-    var conversationID=""
-    var messageIndex=0
-    var contentWidth:CGFloat?
-    static func ==(lhs:Self,rhs:Self)->Bool {
-        lhs.text==rhs.text && lhs.markdown==rhs.markdown && lhs.selectionGroup === rhs.selectionGroup && lhs.conversationID==rhs.conversationID && lhs.messageIndex==rhs.messageIndex && lhs.contentWidth==rhs.contentWidth
-    }
-    static func formatted(_ text:String)->AttributedString {
-        (try? AttributedString(markdown:text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
-    }
-    var body:some View {
-        SelectableMessageText(text:text,markdown:markdown,selectionGroup:selectionGroup,conversationID:conversationID,messageIndex:messageIndex,contentWidth:contentWidth)
-            .frame(maxWidth:.infinity,alignment:.leading)
-            .fixedSize(horizontal:false,vertical:true)
-
     }
 }
 
@@ -259,13 +237,10 @@ final class TranscriptTextView:NSTextView,NSTextViewDelegate {
     }
 }
 
-struct SelectableMessageText:NSViewRepresentable {
-    var text:String
-    var markdown:Bool
-    var selectionGroup:TranscriptSelectionGroup?
-    var conversationID=""
-    var messageIndex=0
-    var contentWidth:CGFloat?
+enum SelectableMessageText {
+    static func formatted(_ text:String)->AttributedString {
+        (try? AttributedString(markdown:text,options:.init(interpretedSyntax:.inlineOnlyPreservingWhitespace))) ?? AttributedString(text)
+    }
     static func attributed(_ text:String,markdown:Bool)->NSAttributedString {
         layout(text,markdown:markdown).attributed
     }
@@ -288,11 +263,11 @@ struct SelectableMessageText:NSViewRepresentable {
     }()
     static func inline(_ text:String,markdown:Bool)->NSAttributedString {
         let result=NSMutableAttributedString(string:"")
-        let content=markdown ? MessageText.formatted(text):AttributedString(text)
-        let paragraph=NSMutableParagraphStyle();paragraph.lineBreakMode = .byWordWrapping;paragraph.lineBreakStrategy = .standard;paragraph.lineSpacing=5
+        let content=markdown ? formatted(text):AttributedString(text)
+        let paragraph=NSMutableParagraphStyle();paragraph.lineBreakMode = .byWordWrapping;paragraph.lineBreakStrategy = .standard;paragraph.lineSpacing=4
         for run in content.runs {
-            var font=NSFont.systemFont(ofSize:14)
-            if run.inlinePresentationIntent?.contains(.code)==true {font=NSFont.monospacedSystemFont(ofSize:13,weight:.regular)}
+            var font=NSFont.systemFont(ofSize:13,weight:.regular)
+            if run.inlinePresentationIntent?.contains(.code)==true {font=NSFont.monospacedSystemFont(ofSize:12,weight:.regular)}
             if run.inlinePresentationIntent?.contains(.stronglyEmphasized)==true {font=NSFontManager.shared.convert(font,toHaveTrait:.boldFontMask)}
             if run.inlinePresentationIntent?.contains(.emphasized)==true {font=NSFontManager.shared.convert(font,toHaveTrait:.italicFontMask)}
             var attributes:[NSAttributedString.Key:Any]=[.font:font,.foregroundColor:ChatAppearance.textColor,.paragraphStyle:paragraph]
@@ -301,19 +276,5 @@ struct SelectableMessageText:NSViewRepresentable {
             result.append(NSAttributedString(string:String(content[run.range].characters),attributes:attributes))
         }
         return result
-    }
-    func makeNSView(context:Context)->TranscriptTextView {
-        let view=TranscriptTextView(frame:.zero)
-        view.configure()
-        return view
-    }
-    func updateNSView(_ view:TranscriptTextView,context:Context){
-        if view.selectionGroup !== selectionGroup {view.selectionGroup?.clear();view.selectionGroup=selectionGroup}
-        selectionGroup?.register(view,conversationID:conversationID,index:messageIndex)
-        view.apply(Self.layout(text,markdown:markdown))
-    }
-    func sizeThatFits(_ proposal:ProposedViewSize,nsView:TranscriptTextView,context:Context)->CGSize? {
-        guard let width=contentWidth ?? proposal.width,width.isFinite else{return nil}
-        return nsView.contentSize(width:width)
     }
 }

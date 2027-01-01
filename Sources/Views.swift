@@ -446,8 +446,13 @@ struct IslandView:View {
             }
             let compactNotes=width<600
             QuotaSettingsButton(compact:width < 700)
+            // Reserve the measured current/update title instead of a fixed width;
+            // two-digit patches must not truncate the existing update control.
+            let releaseVersion=IslandReleaseNotes.current.version
+            let titles=compactNotes ? ["v"+releaseVersion,"↓ "+releaseVersion] : ["关于 "+releaseVersion,releaseVersion+" 有新版"]
+            let releaseButtonWidth=CGFloat(ceil(titles.map{($0 as NSString).size(withAttributes:[.font:NSFont.monospacedDigitSystemFont(ofSize:11,weight:.semibold)]).width}.max() ?? 0))+(compactNotes ? 10:14)
             ReleaseNotesButton(expanded:store.expanded,compact:compactNotes,unread:showChanges,onRead:markChangesRead)
-                .frame(width:compactNotes ? 62:90,height:26)
+                .frame(width:max(compactNotes ? 62:90,releaseButtonWidth),height:26)
                 .background(showChanges ? Color.accentColor.opacity(0.13) : ChatAppearance.quietControl,in:Capsule())
             Button {
                 if showingGPT {gpt.add()} else {openWorkspace(.launcher)}
@@ -630,15 +635,7 @@ struct IslandView:View {
                 VoiceComposer(session:voice.session,signal:voice.meter,cancel:cancelVoice,finish:voice.finish,retry:startVoice)
             } else {
                 if !store.images.isEmpty {
-                    ScrollView(.horizontal,showsIndicators:false){HStack(spacing:8){ForEach(store.images){attachment in
-                        ZStack(alignment:.topTrailing){
-                            Button{store.previewImage=attachment} label:{Group {
-                                if let image=ImageAttachment.thumbnail(attachment.path) {Image(nsImage:image).resizable().scaledToFill()}
-                                else {Image(systemName:"photo")}
-                            }.frame(width:52,height:48).clipped().clipShape(RoundedRectangle(cornerRadius:8))}.help("点开查看 \(attachment.name)").accessibilityIdentifier("island-preview-attachment")
-                            Button{store.removeImage(attachment.id)} label:{AttachmentRemoveIcon()}.help("移除 \(attachment.name)")
-                        }.help(attachment.name).accessibilityLabel("图片：\(attachment.name)")
-                    }}.padding(.top,1)}.frame(height:50)
+                    DraftAttachmentStrip(images:store.images,preview:{store.previewImage=$0},remove:{store.removeImage($0.id)})
                 }
                 MessageEditor(text:Binding(get:{store.draft},set:{store.draft=$0}),height:$editorHeight,focusRequested:focused && !store.showingGPT,onSend:send,onImages:store.pasteImages,maximumVisibleHeight:editorLimit,onFocusChange:{editorHasFocus=$0})
                     .frame(height:min(editorHeight,editorLimit)).frame(maxWidth:.infinity)

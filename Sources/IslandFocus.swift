@@ -130,6 +130,7 @@ final class IslandFocusMonitor {
     private let watch=LocalFileMonitor()
     private var timer:Timer?
     private var retry=false
+    private var fallbackPolicy=IslandFocusFallbackPolicy()
     private var suspended=false
     var readabilityChanged:((Bool)->Void)?
     private var delivered=false
@@ -142,10 +143,10 @@ final class IslandFocusMonitor {
     deinit {timer?.invalidate()}
     func suspend(){suspended=true;timer?.invalidate();timer=nil;watch.stop()}
     func start(){
-        suspended=false
+        suspended=false;fallbackPolicy.reset()
         // LocalFileMonitor already delivers on main. Withdraw visible panels
         // in this callback, before another queued presentation can run.
-        watch.onChange={ [weak self] _ in self?.refresh() }
+        watch.onChange={ [weak self] _ in self?.refresh(fileChanged:true) }
         refresh()
     }
     private func read(_ path:String)->Data? {
@@ -163,7 +164,8 @@ final class IslandFocusMonitor {
               current.st_mtimespec.tv_nsec==info.st_mtimespec.tv_nsec else{return nil}
         return data
     }
-    func refresh(){
+    func refresh(){refresh(fileChanged:false,timerFired:false)}
+    private func refresh(fileChanged:Bool=false,timerFired:Bool=false){
         guard !suspended else{return}
         let records=folder.appendingPathComponent("Assertions.json").path
         let modes=folder.appendingPathComponent("ModeConfigurations.json").path
@@ -174,17 +176,18 @@ final class IslandFocusMonitor {
         // A partial write or missing permission is not proof that Focus ended.
         // Retry promptly on partial writes, then back off. Even an indefinite
         // mode needs a recovery path if a watched directory was replaced.
-        let fallback=Date().addingTimeInterval(state == nil ? (!retry ? 0.5 : 5) : 30)
+        let delay=fallbackPolicy.delay(readable:state != nil,timerFired:timerFired,fileChanged:fileChanged)
+        let fallback=Date().addingTimeInterval(delay)
         let next=min(state?.nextChange ?? fallback,fallback)
         // A presentation check must never postpone the existing fallback.
         if timer?.isValid != true || next < (timer?.fireDate ?? .distantFuture) {
             timer?.invalidate()
             let alarm=Timer(fire:next,interval:0,repeats:false){[weak self] _ in
                 self?.timer=nil
-                self?.refresh()
+                self?.refresh(timerFired:true)
             }
             // Exact scheduled boundaries retain their original accuracy.
-            if next==fallback && state != nil {alarm.tolerance=5}
+            if next==fallback {alarm.tolerance=state != nil ? 10:(delay>0.5 ? min(3,delay*0.1):0)}
             RunLoop.main.add(alarm,forMode:.common)
             timer=alarm
         }

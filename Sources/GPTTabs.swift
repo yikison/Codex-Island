@@ -1802,34 +1802,8 @@ struct GPTReferencedImageChip:View {
 
 private struct GPTAttachmentStrip:View {
     @ObservedObject var page:IslandGPTSession
-    @ObservedObject private var thumbnails=ImageThumbnailStore.shared
     let store:IslandStore
     var body:some View {
-        ScrollViewReader { proxy in
-        ScrollView(.horizontal,showsIndicators:false) {
-            HStack(spacing:9) {
-                ForEach(page.images){image in
-                    ZStack(alignment:.topTrailing) {
-                        Button {store.previewImage=image} label:{
-                            Group {
-                                if let bitmap=ImageAttachment.thumbnail(image.path) {
-                                    Image(nsImage:bitmap).resizable().scaledToFill()
-                                } else {Image(systemName:"photo")}
-                            }.frame(width:56,height:46).clipped()
-                                .background(ChatAppearance.quietControl)
-                                .clipShape(RoundedRectangle(cornerRadius:8))
-                                .overlay(RoundedRectangle(cornerRadius:8).strokeBorder(ChatAppearance.composerBorder))
-                        }.accessibilityLabel("预览"+image.name)
-                        Button {page.remove(image)} label:{
-                            AttachmentRemoveIcon()
-                        }.accessibilityLabel("移除"+image.name)
-                    }
-                }
-            }.buttonStyle(.plain)
-        }.frame(height:46)
-            .islandChange(of:page.images.last?.id,initial:true){_,id in
-                if let id {proxy.scrollTo(id,anchor:.trailing)}
-            }
-        }
+        DraftAttachmentStrip(images:page.images,preview:{store.previewImage=$0},remove:{page.remove($0)})
     }
 }
